@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.14
+// @version      0.5.15
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Gilded-Compass
@@ -13,7 +13,7 @@
 // @grant        GM_xmlhttpRequest
 // @grant        GM_registerMenuCommand
 // @connect      api.torn.com
-// @connect      workers.dev
+// @connect      gilded-compass.mysterydryad.workers.dev
 // @updateURL    https://update.greasyfork.org/scripts/605140/Gilded%20Compass.user.js
 // @downloadURL  https://update.greasyfork.org/scripts/605140/Gilded%20Compass.user.js
 // @run-at       document-idle
@@ -38,9 +38,10 @@
  *
  * Privacy and safety
  * - Read-only: it never performs game actions, clicks or purchases for you.
- * - Your Torn API key (Custom: user basic, log, bazaar; torn logtypes, items) is stored only on this device. It is sent to
- *   api.torn.com, and once to the Gilded Compass site to confirm who you are (the site does not store it). In Torn PDA it can
- *   use PDA's key.
+ * - Your Torn API key (Custom: user basic, log, bazaar; torn logtypes, items) is stored only on this device, and never on the
+ *   Gilded Compass page itself. It is sent to api.torn.com, and to the Gilded Compass site when you sign in, to confirm who
+ *   you are (the site does not store it). A sign-in lasts 180 days, or until you sign out or delete your data. In Torn PDA
+ *   it can use PDA's key.
  */
 (function () {
   'use strict';
@@ -49,7 +50,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.14'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.15'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -58,7 +59,7 @@
 
   // Torn PDA keeps each website's storage apart, but its PDA_storage is shared by every page this script runs on
   // (as in Arbitrage). The few things the Gilded Compass page also needs are kept there too.
-  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk'];
+  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock'];
   const pda = () => (typeof PDA_storage !== 'undefined' && PDA_storage && typeof PDA_storage.get === 'function' ? PDA_storage : null);
   const cache = {};
   async function loadShared() {
@@ -69,10 +70,12 @@
       catch (e) { /* keep this page's own copy */ }
     });
     for (const k of SHARED) if (!(k in cache)) { const v = sgetLocal(k, null); if (v != null) sset(k, v); } // first run after updating: copy across
+    if (noLocalKey() && sgetLocal('apikey', '')) try { setLocal('apikey', '""'); } catch (e) { /* fine */ } // an earlier version's copy on this page goes
   }
   // After the shared key has just worked with Torn, this page's own copy follows it, so the two copies stop drifting apart. (Not
   // at load: the shared copy can be an old, deleted key while this page's copy is the one that works; recoverKey needs it.)
   function matchKeyCopy() {
+    if (noLocalKey()) return; // (the Gilded Compass page keeps no copy)
     try { const k = sget('apikey', ''); if (typeof k === 'string' && /^[A-Za-z0-9]{16}$/.test(k) && sgetLocal('apikey', '') !== k) { if (hasGM) GM_setValue(NS + 'apikey', JSON.stringify(k)); else localStorage.setItem(NS + 'apikey', JSON.stringify(k)); } } catch (e) { /* fine */ }
   }
   function sget(k, d) {
@@ -86,13 +89,19 @@
       return typeof v === 'string' ? JSON.parse(v) : v;
     } catch (e) { return d; }
   }
+  // On the Gilded Compass page, a key is never saved in this page's own storage: in Torn PDA (or without GM storage) that is the
+  // site's localStorage, which the site's own code could read. The key stays in PDA's shared storage (or Tampermonkey's).
+  const onSitePage = () => { try { return location.origin === cfg.site(); } catch (e) { return false; } };
+  const noLocalKey = () => onSitePage() && (IN_PDA || !!pda() || !hasGM);
+  function setLocal(k, s) { if (hasGM) GM_setValue(NS + k, s); else localStorage.setItem(NS + k, s); }
   function sset(k, v) {
     const n = SHARED.includes(k) && pda();
     if (n) {
       cache[k] = v;
       try { Promise.resolve(n.set(NS + k, JSON.stringify(v))).catch(() => {}); } catch (e) { /* ignore */ }
     }
-    try { const s = JSON.stringify(v); if (hasGM) GM_setValue(NS + k, s); else localStorage.setItem(NS + k, s); return true; }
+    if (k === 'apikey' && noLocalKey()) { try { setLocal(k, '""'); } catch (e) { /* fine */ } return true; }
+    try { setLocal(k, JSON.stringify(v)); return true; }
     catch (e) { console.warn('[GC] save failed', e); return false; }
   }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -112,7 +121,9 @@
         return;
       }
       if (typeof GM_xmlhttpRequest === 'function') {
-        GM_xmlhttpRequest({ method, url, headers: headers || {}, data: body, timeout: 60000, onload: r => resolve({ status: r.status, text: r.responseText }), onerror: reject, ontimeout: reject });
+        const fail = what => r => reject(Object.assign(new Error(what + (r && r.error ? ': ' + String(r.error).slice(0, 80) : '')), { noReply: true }));
+        GM_xmlhttpRequest({ method, url, headers: headers || {}, data: body, timeout: 60000, onload: r => resolve({ status: r.status, text: r.responseText }),
+          onerror: fail('Network error'), ontimeout: fail('No reply from the network (timed out)'), onabort: fail('Request cancelled') });
         return;
       }
       fetch(url, { method, headers, body }).then(async r => resolve({ status: r.status, text: await r.text() })).catch(reject);
@@ -130,7 +141,10 @@
   const SITE = 'https://gilded-compass.mysterydryad.workers.dev'; // the Gilded Compass website
   const cfg = {
     key: () => sget('apikey', '') || (IN_PDA ? PDA_KEY : ''),
-    site: () => String(sget('site', '') || SITE).replace(/\/+$/, ''), // 'site' in storage only overrides it for testing
+    site: () => { // 'site' in storage overrides it for testing only: a local test server, nothing else
+      const o = String(sget('site', '') || '').replace(/\/+$/, '');
+      return /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(o) ? o : SITE;
+    },
     ready: () => !!cfg.key()
   };
   const KEYURL = 'https://www.torn.com/preferences.php#tab=api?step=addNewKey&title=GildedCompass&user=basic,log,bazaar&torn=logtypes,items';
@@ -185,11 +199,21 @@
       await sleep(Math.min(wait, 1000)); // looked at again every second (a call can free its place sooner)
     }
   }
-  async function apiUrl(url, key, reserve) {
+  // Torn's v2 calls get the key in a header ("Authorization: ApiKey ..."), so it isn't in the address, where proxies and app
+  // logs can keep it. If Torn ever says "no key" or "wrong key" to that, the call is made again with the key in the address
+  // (Torn's older v1 calls, used for other players' bazaars, always take it there), and this page keeps doing that.
+  let keyInAddress = false;
+  async function apiUrl(url, key, reserve, viaAddress) {
     key = key || cfg.key();
     if (!key) throw new Error('No Torn API key set yet.');
     await tornSlot(reserve);
-    const r = await httpRetry('GET', url + (url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(key));
+    const inHeader = !viaAddress && !keyInAddress && url.startsWith('https://api.torn.com/v2/');
+    const r = inHeader ? await httpRetry('GET', url, { Authorization: 'ApiKey ' + key })
+      : await httpRetry('GET', url + (url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(key));
+    if (inHeader && r.status === 200) { // "no key" / "wrong key": once more with the key in the address; if that works, keep doing so
+      let c = 0; try { c = (JSON.parse(r.text).error || {}).code; } catch (e) { /* read below */ }
+      if (c === 1 || c === 2) { const j2 = await apiUrl(url, key, reserve, true); keyInAddress = true; return j2; } // (a wrong key throws)
+    }
     if (r.status === 429) tornSlowUntil = Date.now() + 10 * 60000;
     if (r.status === 429 || r.status >= 500) throw Object.assign(new Error('Torn is busy (HTTP ' + r.status + ').'), { rate: true });
     let j; try { j = JSON.parse(r.text); } catch (e) { throw new Error('Bad API response (HTTP ' + (r && r.status) + ')'); }
@@ -384,11 +408,18 @@
   async function run(why) {
     if (running) return { busy: true };
     if (!cfg.ready()) return { error: 'Set up the 🧭 userscript on Torn first.' };
-    const lock = sget('lock', 0);
-    if (Date.now() - lock < 3 * 60000 && why !== 'tap') return { busy: true }; // another Torn tab is syncing
-    running = true; sset('lock', Date.now()); setBtn('busy');
+    running = true;
+    try { await loadShared(); } catch (e) { /* fine without */ }
+    // Another of your pages (a Torn tab, or the Gilded Compass page) is reading your log right now. In the background: leave it
+    // to that page. A tap or Check now waits for it to finish (up to 30 s) and carries on from where it got to, so the same
+    // purchases are never read and sent twice.
+    const syncing = () => Date.now() - (sget('lock', 0) || 0) < 3 * 60000;
+    if (syncing()) {
+      if (why !== 'tap') { running = false; return { busy: true }; }
+      for (let i = 0; i < 30 && syncing(); i++) { await sleep(1000); try { await loadShared(); } catch (e) { /* fine */ } }
+    }
+    sset('lock', Date.now()); setBtn('busy');
     try {
-      try { await loadShared(); } catch (e) { /* fine without */ }
       mergeShared(); // carry on from where another page (e.g. the Gilded Compass page in PDA) got to
       const site = await siteMe();
       const days = Number(site && site.settings && site.settings.lookback) || HISTORY_DAYS;
@@ -437,12 +468,13 @@
   // For "Copy debug sample" on the Gilded Compass page (never contains a key).
   function debugSample() {
     return { version: VERSION, inPDA: IN_PDA, usingPdaKey: IN_PDA && !sget('apikey', ''), signedIn: !!sget('token', ''), logTypes: state.logTypesSeen || null,
-      keyLooksRight: keyShape(cfg.key()), keyCopiesMatch: sget('apikey', '') === sgetLocal('apikey', ''), keyFixedAt: state.keyFixedAt || null, lastErrorAt: state.lastErrorAt || null,
+      keyLooksRight: keyShape(cfg.key()), keyCopiesMatch: noLocalKey() ? !sgetLocal('apikey', '') : sget('apikey', '') === sgetLocal('apikey', ''), keyInAddress, keyFixedAt: state.keyFixedAt || null, lastErrorAt: state.lastErrorAt || null,
       logIds: state.logIds, sent: state.sent, pending: Object.keys(state.pending).length, unreadable: state.badCount, lastSync: state.lastSync,
       oldest: state.oldest, resume: state.resume ? Object.assign({}, state.resume, { seen: undefined }) : null, lastError: state.lastError,
       lastCheckAt: state.lastCheckAt || null, lastCheckError: state.lastCheckError || null, keyMissing: keyMissing(),
       noBazaarReplies: state.bazSamples || [], suspectBatch: state.suspect || null, usingV1Bazaar: bazVia === 'v1',
-      rawSamples: state.rawSamples, badSamples: state.badSamples, parsedSample: state.rawSamples.map(parseBuy) };
+      rawSamples: state.rawSamples, badSamples: state.badSamples, parsedSample: state.rawSamples.map(parseBuy), // a few raw purchase log entries (no key)
+      note: 'Contains a few of your raw purchase log entries and some sellers\' bazaar replies, never your key.' };
   }
 
   /* ===================== what your key may do ===================== */
@@ -775,8 +807,9 @@
   }
   // Torn's item list (names and types for the filters), weekly, for your page. Skipped if your key can't read it.
   async function itemsIfDue() {
-    if (Date.now() - (sget('itemsat', 0) || 0) < 7 * 86400000) return;
-    sset('itemsat', Date.now());
+    const WEEK = 7 * 86400000;
+    if (Date.now() - (sget('itemsat', 0) || 0) < WEEK) return;
+    sset('itemsat', Date.now() - WEEK + 6 * 3600000); // while this runs, and if it fails: try again in 6 hours
     try {
       const j = await api('torn/items');
       const list = Array.isArray(j.items) ? j.items : Object.entries(j.items || {}).map(([id, v]) => Object.assign({ id }, v));
@@ -784,9 +817,12 @@
       list.forEach(i => { if (i && i.id && i.name) items[i.id] = [String(i.name).slice(0, 79), String(i.type || 'Unknown').slice(0, 39), i.sub_type || null]; });
       if (Object.keys(items).length >= 100) {
         let r = await siteCall('POST', '/api/items', { items }, await token());
-        if (r.status === 401) { sset('token', ''); await siteCall('POST', '/api/items', { items }, await signIn()); }
+        if (r.status === 401) { sset('token', ''); r = await siteCall('POST', '/api/items', { items }, await signIn()); }
+        if (r.status === 200) sset('itemsat', Date.now()); // the site has it: next week
       }
-    } catch (e) { /* the site keeps its shared list */ }
+    } catch (e) { /* the site keeps the list it has; tried again in 6 hours (a key that can't read items: a week) */
+      if (e && e.code === 16) sset('itemsat', Date.now());
+    }
   }
 
   /* ===================== UI: the 🧭 button and a one-time setup card ===================== */
@@ -832,7 +868,7 @@
       <button data-act="save" class="gc-gold">Save and sign in</button>
       <p class="gc-note" id="gc-status">${statusText()}</p>
       <p class="gc-note">Removed sellers, debug sample and deleting your data: <b>⚙</b> on your Gilded Compass page.</p>
-      <p class="gc-note">Read-only: never acts in the game. Your key stays on this device. It reads your bazaar purchases and checks whether those sellers' bazaars are open (public info, shared with the site). It goes to api.torn.com, and once to the Gilded Compass site to confirm who you are (not stored there).</p>`;
+      <p class="gc-note">Read-only: never acts in the game. Your key stays on this device. It reads your bazaar purchases and checks whether those sellers' bazaars are open (public info, shared with the site). It goes to api.torn.com, and to the Gilded Compass site when you sign in (a sign-in lasts 180 days, or until you sign out) to confirm who you are (not stored there).</p>`;
   }
   function statusText() {
     return (state.sent ? `${state.sent.toLocaleString('en-US')} purchases sent so far` : 'Nothing sent yet')
@@ -893,7 +929,7 @@
     }
     if (act === 'open') { setTimeout(() => { document.getElementById('gc-setup').hidden = true; }, 300); return; } // the link itself opens the site
   }
-  const siteUrl = () => { const t = sget('token', ''); return cfg.site() + '/' + (t ? '#t=' + t : ''); }; // the token after # never reaches any server log
+  const siteUrl = () => cfg.site() + '/'; // the page gets your sign-in from this script (0.5.15: no longer in the address)
   // Opens the site in a new tab (or in a tab opened earlier, while the tap was still fresh). Returns false if the phone blocked it.
   function openSite(tab) {
     const url = siteUrl();

@@ -265,7 +265,7 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
       <tr><th>Data storage</th><td>Your player id and name, your bazaar purchases from the last 60 days (seller, items, price, time) sent by the 🧭 userscript, and which sellers you pinned, wrote a note for or removed, and when (the note text stays on your device). Older purchases are deleted automatically. Delete everything any time with "Delete my data".</td></tr>
       <tr><th>Data sharing</th><td>Your purchases: none. Only you, signed in through your own key, can see them. The bazaar open/closed results and seller names your userscript looks up are public Torn information; the site keeps them and shares them with other players who buy from the same sellers.</td></tr>
       <tr><th>Purpose of use</th><td>Your personal directory of the bazaars you buy from, and which of them are open.</td></tr>
-      <tr><th>Key storage &amp; sharing</th><td>The 🧭 userscript keeps your key on your device only and calls Torn with it directly. It is sent to this site once to confirm who you are, then forgotten: never stored here, never shared.</td></tr>
+      <tr><th>Key storage &amp; sharing</th><td>The 🧭 userscript keeps your key on your device only (never in this page's storage) and calls Torn with it directly. It is sent to this site when you sign in, to confirm who you are, then forgotten: never stored here, never shared. A sign-in lasts 180 days, or until you sign out or delete your data.</td></tr>
       <tr><th>Key access level</th><td>Custom: user <b>basic</b>, <b>log</b> and <b>bazaar</b>; torn <b>logtypes</b> and <b>items</b>. The log gives your bazaar purchases, bazaar shows whether your sellers' bazaars are open, items names the item types. The userscript's "Create the key for me" ticks exactly these.</td></tr>
     </table>
   </section>
@@ -359,7 +359,7 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
 
       <div class="sv-card">
         <h3>Help</h3>
-        <p>If something looks wrong, copy this and send it to whoever helps you with Gilded Compass. It never contains your key.</p>
+        <p>If something looks wrong, copy this and send it to whoever helps you with Gilded Compass. It never contains your key, but it does include a few of your raw purchase log entries (seller, items, price, time) and some sellers' bazaar replies.</p>
         <div class="sv-row"><button class="btn small" id="debugBtn">Copy debug sample</button></div>
         <div class="sv-msg" id="debugMsg"></div>
         <textarea id="debugOut" readonly hidden aria-label="Debug sample"></textarea>
@@ -766,7 +766,7 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
     const d = await getJSON('/api/data' + (more && LAST ? '?after=' + LAST : ''));
     if (d._status !== 200 || !Array.isArray(d.purchases)) throw new Error(typeof d.error === 'string' ? d.error : 'The site answered HTTP ' + d._status);
     ME = d.me || null;
-    if (ME) { const who = `<b>${esc(ME.name || 'player')}</b> [${ME.uid}]`; $('whoName').innerHTML = who; $('svWho').innerHTML = who; }
+    if (ME) { const who = `<b>${esc(ME.name || 'player')}</b> [${Number(ME.uid) || ''}]`; $('whoName').innerHTML = who; $('svWho').innerHTML = who; }
     if (!(more && LAST)) { RAW = []; SEEN = new Set(); }
     for (const p of d.purchases || []) { // [ts, seller, items, cost_each, cost_total, log id]
       const id = p[5];
@@ -1281,10 +1281,14 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
 
   /* ---------- start ---------- */
   // Opened from the 🧭 button: the sign-in token arrives after # (never sent to any server), then is removed from the address.
+  // A sign-in in the address (#t=..., from 🧭 userscripts before 0.5.15) is taken out of the address at once. It is used only
+  // with a userscript too old to hand over its sign-in (before 0.5.0); otherwise the page asks your userscript, so a link made
+  // by someone else can't sign this page into their account.
+  let addrToken = null;
   function tokenFromAddress() {
     const hm = /[#&]t=([A-Za-z0-9_-]{20,100})/.exec(location.hash);
     if (!hm) return false;
-    token = hm[1]; ls.set('token', token); history.replaceState(null, '', location.pathname + location.search);
+    addrToken = hm[1]; history.replaceState(null, '', location.pathname + location.search);
     return true;
   }
   // The page only works with the 🧭 userscript on this device: wait a moment for it, then sign in through it.
@@ -1302,7 +1306,8 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
         const t = tokenFromUserscript(); // the account whose key does the checking
         if (t) { if (t !== token) { token = t; ls.set('token', t); } }
         else if (again || !token) await renewToken(); // it has a key but no sign-in yet (or you pressed Sign in)
-      }
+      } else if (addrToken) { token = addrToken; ls.set('token', token); } // a userscript before 0.5.0
+      addrToken = null;
       if (!token) { showGate(again ? 'signedout' : 'setup'); return; }
       if (verAtLeast(usVersion(), '0.5.4')) { // does the key have everything the script needs? (Torn's key/info, via the userscript)
         const k = await bridge('gc:keycheck', 'gc:keychecked', 'data-gc-keycheck-result', 20000);

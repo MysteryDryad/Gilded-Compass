@@ -21,13 +21,16 @@ const SCHEMA = [
   'CREATE TABLE IF NOT EXISTS usets (uid INTEGER PRIMARY KEY, sellers TEXT NOT NULL)',
   // each player's top 100 sellers (worked out by their page); their userscript checks these more often
   'CREATE TABLE IF NOT EXISTS tops (uid INTEGER NOT NULL, seller INTEGER NOT NULL, PRIMARY KEY (uid, seller)) WITHOUT ROWID',
-  'CREATE TABLE IF NOT EXISTS status (id INTEGER PRIMARY KEY, is_open INTEGER, has_bazaar INTEGER, missing INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL DEFAULT 0, top INTEGER NOT NULL DEFAULT 0, kind INTEGER NOT NULL DEFAULT 2, name TEXT, name_t INTEGER NOT NULL DEFAULT 0, u INTEGER NOT NULL DEFAULT 0, ck INTEGER NOT NULL DEFAULT 0)',
+  // neg: the players whose own key confirmed a "no bazaar" / "account gone" / "private" answer (JSON list of uids; "*" =
+  // everyone, for answers stored before v13). Anyone else sees that seller as not checked yet, so their key checks it once:
+  // one player (or a modified script) can't hide a seller from everybody else's list.
+  'CREATE TABLE IF NOT EXISTS status (id INTEGER PRIMARY KEY, is_open INTEGER, has_bazaar INTEGER, missing INTEGER NOT NULL DEFAULT 0, t INTEGER NOT NULL DEFAULT 0, top INTEGER NOT NULL DEFAULT 0, kind INTEGER NOT NULL DEFAULT 2, name TEXT, name_t INTEGER NOT NULL DEFAULT 0, u INTEGER NOT NULL DEFAULT 0, ck INTEGER NOT NULL DEFAULT 0, neg TEXT NOT NULL DEFAULT \'[]\')',
   'CREATE INDEX IF NOT EXISTS status_u ON status(u)',
   'CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)',
   // per player and seller: pinned / has a note (only that a note exists; the text stays on their device) = never dropped;
   // hide = when the player removed it (0 = not removed): off their list until they buy from it again or restore it
   'CREATE TABLE IF NOT EXISTS keeps (uid INTEGER NOT NULL, seller INTEGER NOT NULL, pin INTEGER NOT NULL DEFAULT 0, note INTEGER NOT NULL DEFAULT 0, hide INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, seller)) WITHOUT ROWID',
-  "INSERT OR IGNORE INTO meta (k, v) VALUES ('schemaV', '12')"
+  "INSERT OR IGNORE INTO meta (k, v) VALUES ('schemaV', '13')"
 ];
 const FATAL_CODES = new Set([1, 2, 10, 13, 16, 18]); // key missing, wrong, owner jailed, inactive, too low, paused
 const SESSION_DAYS = 180;
@@ -71,7 +74,7 @@ async function withSchema(env, fn) {
 // v11: users.synced_to (one "last synced" point for all of a player's devices).
 // v12: every seller marked "no bazaar" or "no such player" goes back to "not checked yet" (some were marked wrongly), and is
 // checked again the next time it is shown.
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 const MIGRATIONS = {
   2: ['CREATE INDEX IF NOT EXISTS status_kind ON status(kind)', 'DROP INDEX IF EXISTS status_kind_t', 'DROP INDEX IF EXISTS status_name'],
   3: ['ALTER TABLE status ADD COLUMN u INTEGER NOT NULL DEFAULT 0', 'UPDATE status SET u = MAX(t, name_t) WHERE u = 0 AND (t > 0 OR name_t > 0)',
@@ -96,8 +99,18 @@ const MIGRATIONS = {
   11: ['ALTER TABLE users ADD COLUMN synced_to INTEGER NOT NULL DEFAULT 0'],
   12: [`UPDATE status SET is_open = NULL, has_bazaar = NULL, missing = 0, t = 0, ck = 0, u = CAST(strftime('%s', 'now') AS INTEGER),
         name_t = CASE WHEN name = '(not found)' THEN 0 ELSE name_t END, name = CASE WHEN name = '(not found)' THEN NULL ELSE name END
-        WHERE has_bazaar = 0 OR missing = 1`]
+        WHERE has_bazaar = 0 OR missing = 1`],
+  // who confirmed a negative answer; the ones stored so far (all from 0.5.10+ userscripts) count as confirmed by everyone
+  13: [`ALTER TABLE status ADD COLUMN neg TEXT NOT NULL DEFAULT '[]'`, `UPDATE status SET neg = '["*"]' WHERE has_bazaar = 0 OR missing > 0`]
 };
+// A negative answer ("no bazaar", "account gone", "private") not confirmed by this player's own key is shown to them as "not
+// checked yet": SQL for a status row `s` and the player ?1, and the same in JS.
+const UNCONFIRMED = `((s.has_bazaar = 0 OR s.missing > 0) AND NOT EXISTS (SELECT 1 FROM json_each(s.neg) WHERE value = ?1 OR value = '*'))`;
+function unconfirmed(r, uid) {
+  if (!(r.has_bazaar === 0 || r.missing > 0)) return false;
+  let n = []; try { n = JSON.parse(r.neg || '[]'); } catch (e) { /* none */ }
+  return !n.includes(uid) && !n.includes('*');
+}
 let migrated = false;
 async function migrate(env) {
   if (migrated) return;
@@ -141,7 +154,7 @@ async function torn(env, path, key) {
 
 // Saves results, one UPDATE row per seller (a name found together with the first check goes in the same row write).
 // `old` (id -> row as it was): bazaar answers are only written when they changed; t = when the last change was seen.
-function saveStatements(env, out, old) {
+function saveStatements(env, out, old, uid) {
   const st = [], by = new Map();
   for (const r of out.bazaar) if (!old || statusChanged(old.get(r[0]), r[1], r[2], r[3])) by.set(r[0], { b: r });
   for (const n of out.names) { const e = by.get(n[0]) || {}; e.n = n; by.set(n[0], e); }
@@ -157,8 +170,15 @@ function saveStatements(env, out, old) {
        t = COALESCE(json_extract(j.value, '$[4]'), t),
        name = COALESCE(json_extract(j.value, '$[5]'), name),
        name_t = COALESCE(json_extract(j.value, '$[7]'), name_t),
-       u = MAX(u, COALESCE(json_extract(j.value, '$[4]'), 0), COALESCE(json_extract(j.value, '$[7]'), 0))
-     FROM json_each(?1) AS j WHERE status.id = json_extract(j.value, '$[0]')`).bind(JSON.stringify(rows)));
+       u = MAX(u, COALESCE(json_extract(j.value, '$[4]'), 0), COALESCE(json_extract(j.value, '$[7]'), 0)),
+       neg = CASE WHEN json_extract(j.value, '$[2]') IS NULL THEN neg
+                  WHEN json_extract(j.value, '$[2]') = 0 OR json_extract(j.value, '$[3]') > 0 THEN json_array(?2) ELSE '[]' END
+     FROM json_each(?1) AS j WHERE status.id = json_extract(j.value, '$[0]')`).bind(JSON.stringify(rows), uid));
+  // the same negative answer from another player: they confirmed it too (only written when they are new to the list)
+  const negIds = out.bazaar.filter(r => !r[2] || r[3]).map(r => r[0]);
+  if (negIds.length) st.push(env.DB.prepare(`UPDATE status SET neg = json_insert(neg, '$[#]', ?1)
+     WHERE id IN (SELECT value FROM json_each(?2)) AND (has_bazaar = 0 OR missing > 0) AND json_array_length(neg) < 50
+       AND NOT EXISTS (SELECT 1 FROM json_each(status.neg) WHERE value = ?1 OR value = '*')`).bind(uid, JSON.stringify(negIds)));
   return st;
 }
 
@@ -253,16 +273,18 @@ async function getStatus(env, me, since) {
   const others = [env.DB.prepare('SELECT last_upload AS v FROM users WHERE uid = ?1').bind(me.uid)];
   let rowsJson, rest, until = 0;
   if (!since) {
-    const [rows] = await env.DB.batch([env.DB.prepare(`SELECT json_group_array(json_array(s.id, s.is_open, s.has_bazaar, s.missing, s.t, s.name, s.name_t)) AS v
-        FROM json_each((SELECT sellers FROM usets WHERE uid = ?1)) j JOIN status s ON s.id = j.value WHERE s.u > 0`).bind(me.uid)]);
+    const [rows] = await env.DB.batch([env.DB.prepare(`SELECT json_group_array(json_array(id, IIF(unc, NULL, is_open), IIF(unc, NULL, has_bazaar),
+          IIF(unc, 0, missing), IIF(unc, 0, t), name, name_t)) AS v
+        FROM (SELECT s.*, ${UNCONFIRMED} AS unc FROM json_each((SELECT sellers FROM usets WHERE uid = ?1)) j JOIN status s ON s.id = j.value WHERE s.u > 0)`).bind(me.uid)]);
     rowsJson = firstV(rows) || '[]';
     rest = await env.DB.batch(others);
   } else {
     const res = await env.DB.batch([
-      env.DB.prepare('SELECT id, is_open, has_bazaar, missing, t, name, name_t FROM status INDEXED BY status_u WHERE u >= ?1 ORDER BY u LIMIT ?2').bind(since, POLL_MAX),
+      env.DB.prepare('SELECT id, is_open, has_bazaar, missing, t, name, name_t, neg FROM status INDEXED BY status_u WHERE u >= ?1 ORDER BY u LIMIT ?2').bind(since, POLL_MAX),
       env.DB.prepare('SELECT sellers FROM usets WHERE uid = ?1').bind(me.uid), ...others]);
     const mine = new Set(JSON.parse((res[1].results[0] && res[1].results[0].sellers) || '[]'));
-    rowsJson = JSON.stringify(res[0].results.filter(r => mine.has(r.id)).map(r => [r.id, r.is_open, r.has_bazaar, r.missing, r.t, r.name, r.name_t]));
+    rowsJson = JSON.stringify(res[0].results.filter(r => mine.has(r.id)).map(r => unconfirmed(r, me.uid)
+      ? [r.id, null, null, 0, 0, r.name, r.name_t] : [r.id, r.is_open, r.has_bazaar, r.missing, r.t, r.name, r.name_t]));
     if (res[0].results.length) until = Math.max(...res[0].results.map(r => Math.max(r.t || 0, r.name_t || 0))); // carry on from here even if none were yours
     rest = res.slice(2);
   }
@@ -286,8 +308,15 @@ async function upload(req, env, me) {
   let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
   const all = (Array.isArray(body && body.buys) ? body.buys : []).map(validBuy).filter(Boolean);
   if (all.length > 2000) return json({ error: 'At most 2000 purchases per request' }, 413);
-  const start = historyStart(), buys = all.filter(b => b.ts >= start); // older than 60 days: accepted but not kept
-  if (!buys.length) return json({ ok: true, received: all.length, inserted: 0 });
+  const start = historyStart(), inRange = all.filter(b => b.ts >= start); // older than 60 days: accepted but not kept
+  if (!inRange.length) return json({ ok: true, received: all.length, inserted: 0 });
+  // Purchases already stored (another tab or device read the same stretch of the log) are left out, so nothing is stored
+  // twice; an upload with nothing new writes nothing at all. Only the bundles that can hold them are read.
+  const minTs = Math.min(...inRange.map(b => b.ts)), have = new Set();
+  const prev = await env.DB.prepare('SELECT data FROM pbatches WHERE uid = ?1 AND tmax >= ?2').bind(me.uid, minTs).all();
+  for (const r of prev.results) { let d = []; try { d = JSON.parse(r.data); } catch (e) { /* skip */ } for (const p of d) if (p[0] >= minTs && p[5] != null) have.add(String(p[5])); }
+  const buys = inRange.filter(b => !have.has(b.id) && (have.add(b.id), true)); // (also once each within this upload)
+  if (!buys.length) return json({ ok: true, received: all.length, inserted: 0, already: inRange.length });
   const q = await dayCounter(env, me.uid);
   const S = JSON.stringify([...new Set(buys.map(b => b.s))]);
   const fresh = (await env.DB.prepare('SELECT COUNT(*) AS n FROM json_each(?1) WHERE value NOT IN (SELECT id FROM status)').bind(S).first()).n; // (a removed seller may count; harmless)
@@ -312,12 +341,12 @@ async function upload(req, env, me) {
         (SELECT json_group_array(value) FROM (SELECT value FROM json_each(usets.sellers) UNION SELECT value FROM json_each(excluded.sellers)))`).bind(me.uid, S),
     env.DB.prepare(`INSERT OR IGNORE INTO status (id) SELECT value FROM json_each(?2) WHERE value NOT IN ${HIDDEN}`).bind(me.uid, S),
     // bought from a seller after they were seen without a bazaar: they have one again (shown, and checked like any other)
-    env.DB.prepare(`UPDATE status SET has_bazaar = 1, t = ?3, u = ?3 WHERE has_bazaar = 0 AND missing = 0 AND EXISTS
+    env.DB.prepare(`UPDATE status SET has_bazaar = 1, t = ?3, u = ?3, neg = '[]' WHERE has_bazaar = 0 AND missing = 0 AND EXISTS
         (SELECT 1 FROM json_each(?2) j WHERE json_extract(j.value, '$[0]') = status.id AND json_extract(j.value, '$[1]') > status.t)`)
       .bind(me.uid, JSON.stringify([...latest]), now()));
   st.push(env.DB.prepare('UPDATE users SET last_upload = ?2 WHERE uid = ?1').bind(me.uid, now()), metaSet(env, 'day:' + me.uid, JSON.stringify(q)));
   await env.DB.batch(st);
-  return json({ ok: true, received: all.length, inserted: buys.length });
+  return json({ ok: true, received: all.length, inserted: buys.length, already: inRange.length - buys.length });
 }
 // Your page works out your top 100 sellers and sends it here; only the differences are written.
 // Your 🧭 userscript checks these bazaars more often.
@@ -454,7 +483,7 @@ async function postBazaar(req, env, me) {
     bazaar: results.filter(r => old.has(r[0])).map(r => [r[0], r[1], r[2], r[3], t]),
     names: names.filter(n => { const o = old.get(n[0]); return o && (!o.name_t || o.name === '(not found)' || (o.name !== n[1] && t - o.name_t > 7 * 86400)); }).map(n => [n[0], n[1], n[2], t])
   };
-  const st = saveStatements(env, out, old);
+  const st = saveStatements(env, out, old, me.uid);
   const changes = out.changed.length + out.names.length;
   const named = new Set(names.map(n => n[0]));
   const needName = results.map(r => r[0]).filter(id => old.has(id) && (!old.get(id).name_t || old.get(id).name === '(not found)') && !named.has(id) && results.find(r => r[0] === id)[3] !== 1);
@@ -481,10 +510,11 @@ async function postFresh(req, env, me) {
   if (!ids) return json({ error: 'ids must be up to 100 player ids' }, 400);
   const [set, rows] = await env.DB.batch([
     env.DB.prepare('SELECT sellers AS v FROM usets WHERE uid = ?1').bind(me.uid),
-    env.DB.prepare('SELECT id, is_open, has_bazaar, missing, ck FROM status WHERE id IN (SELECT value FROM json_each(?1)) AND ck > 0').bind(JSON.stringify(ids))
+    env.DB.prepare('SELECT id, is_open, has_bazaar, missing, ck, neg FROM status WHERE id IN (SELECT value FROM json_each(?1)) AND ck > 0').bind(JSON.stringify(ids))
   ]);
   const mine = new Set(JSON.parse(firstV(set) || '[]'));
-  return json({ now: now(), rows: rows.results.filter(r => mine.has(r.id)).map(r => [r.id, r.is_open, r.has_bazaar, r.missing, r.ck]) });
+  // (a negative answer this player's key hasn't confirmed is left out: their userscript checks that seller itself)
+  return json({ now: now(), rows: rows.results.filter(r => mine.has(r.id) && !unconfirmed(r, me.uid)).map(r => [r.id, r.is_open, r.has_bazaar, r.missing, r.ck]) });
 }
 // One device checks bazaars at a time for each player (a phone and a computer both open would double the calls on the same
 // Torn account). `dev` is a random id per open list page; the claim lasts LOCK_SECS and the holder renews it with every batch.

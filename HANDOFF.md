@@ -32,6 +32,35 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   5 s. So most sizes finish as fast as before; a few just under a full minute's share finish later instead of standing still
   (spreading calls out uses next minute's room: a fundamental trade-off). The hard cap (60 a minute, 30 after "too many") is
   unchanged.
+- **Security and bug review fixes (0.5.15, schema v13)**, from an outside review of 0.5.14:
+  - **The key is never saved on the Gilded Compass page.** In Torn PDA (or without GM storage) the page's own storage is the
+    site's `localStorage`: `sset('apikey')` there writes `""` instead (`noLocalKey()`), `loadShared` removes an earlier copy, and
+    `matchKeyCopy` does nothing there. The key lives in `PDA_storage` (or Tampermonkey's storage) and on Torn pages. Note: in
+    Torn PDA, userscripts run inside the page, so code on the page could still reach PDA's shared storage while the script runs.
+  - **Wording**: the key goes to the site *when you sign in* (sessions last 180 days, or until Sign out / Delete my data), in
+    the userscript header, its setup card and the site's "Key storage & sharing" row.
+  - **Duplicate uploads (#6)**: `POST /api/purchases` reads the player's bundles that can hold the same purchases
+    (`tmax >= oldest in the upload`) and stores only log ids not stored yet (also once each within the upload); nothing new =
+    nothing written (`last_upload` unchanged, so open pages fetch nothing). Answer: `{inserted, already}`. Older duplicates age
+    out with the 60 days. The userscript's sync lock (`lock`) is shared through `PDA_storage` too, and a tap / Check now waits
+    (up to 30 s) for a sync another page is doing instead of reading the same stretch at the same time.
+  - **Negative answers are confirmed per player (#3)**: `status.neg` = JSON list of the players whose own key said "no
+    bazaar" / "account gone" / "private" (`"*"` = everyone: the ones stored before v13). A positive answer clears it; a new
+    negative starts it with the reporter; the same negative from another player adds them (`saveStatements(…, uid)`). For anyone
+    not on the list, `/api/status` shows that seller as not checked yet (`[id, null, null, 0, 0, name, name_t]`, SQL
+    `UNCONFIRMED` / JS `unconfirmed()`) and `/api/fresh` leaves it out, so their own key checks it once. One player (or a modified
+    script that uploads a fake purchase to get a seller on its list) can no longer hide a seller from everybody else.
+  - **Tampermonkey network errors** (`onerror` / `ontimeout` / `onabort` get a response object, not an Error) become Errors
+    with `noReply`, so they are retried and read "Network error: …" instead of "[object Object]".
+  - **Item list**: `itemsat` is set to "try again in 6 hours" first and to now only after `POST /api/items` answers 200 (a key
+    without `torn items`: a week).
+  - **Hardening**: `@connect` is only `api.torn.com` and `gilded-compass.mysterydryad.workers.dev`; the `site` storage
+    override only accepts `http://127.0.0.1` / `localhost` (tests); the page shows the player id as a number; Torn v2 calls
+    send the key as `Authorization: ApiKey …` (if Torn answers code 1/2 to that, the call is repeated with `?key=` and, if that
+    works, the page keeps using the address: `keyInAddress` in the debug sample; v1 calls always use `?key=`); the 🧭 link no
+    longer carries `#t=` and the page ignores a `#t=` whenever the userscript can hand over its own sign-in (0.5.0+), so a link
+    made by someone else can't sign the page into their account; the debug sample and its card say they include a few raw
+    purchase log entries and sellers' bazaar replies. Not done yet: a Content-Security-Policy (the page script is inline).
 - **Visited = recently (page only)**: the Visited / Not visited filters use `glowing(id)`: a visit within the glow time chosen in
   ⚙ (`gc_span`: 30 min, 1 hour, 4 hours, 1 day) and after Reset glow (`gc_resetAt`). They used to count any visit ever made on
   this device, which a phone can't show (the card's "✓ visited" line is hidden on phones), so "Not visited" looked wrong. The
@@ -69,7 +98,7 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   are dropped (`suspectBatch` in the debug sample). The site only takes "none" answers from userscripts that send `p: 2`.
   The debug sample keeps Torn's raw reply for the last few "none" answers (`noBazaarReplies`). Schema v12 reset every earlier
   "no bazaar"/"no such player" verdict to "not checked yet" (one user's whole list had been hidden).
-- No site password. The userscript signs in with the player's own Torn key. The key is used for one Torn call (`user/basic`: who owns this key?) and is never stored. It gets a random token, and only its SHA-256 is kept (sessions last 180 days). The page gets that token from the userscript (`gc:token` / `gc:signin`) or from `#t=` when 🧭 opens it; the page has no key box.
+- No site password. The userscript signs in with the player's own Torn key. The key is used for one Torn call (`user/basic`: who owns this key?) and is never stored. It gets a random token, and only its SHA-256 is kept (sessions last 180 days). The page gets that token from the userscript (`gc:token` / `gc:signin`); `#t=` in the address is only used with userscripts before 0.5.0 (0.5.15 no longer adds it); the page has no key box.
 - Each player's purchases are stored under their player id and only returned to them. Bazaar flags and seller names are shared (public Torn info), and a player can only report results for sellers in their own list.
 - **No secrets** at all on the Worker (the old `TORN_API_KEY` can be deleted). The site owner's Cloudflare login is the only password.
 
@@ -208,8 +237,8 @@ already dropped off brings it back; an unpinned seller stays on screen until the
   {checked, named, changed, error} / {busy}), `gc:debug`, `gc:resetpos`.
 - The page waits up to 4 s for `data-gc-userscript` (a MutationObserver keeps watching after that), takes the userscript's token, and on a
   401 asks it once to sign in again. Userscripts older than 0.5.0 get an "update" notice (they can still sync purchases, not check).
-- Torn PDA keeps each site's storage separate, so `apikey`, `token`, `me`, `sync`, `ckpos`, `ckat` and `itemsat` are also kept in
-  `PDA_storage` (shared by every page, as in Arbitrage).
+- Torn PDA keeps each site's storage separate, so `apikey`, `token`, `me`, `sync`, `ckpos`, `ckat`, `itemsat`, `keychk` and `lock`
+  are also kept in `PDA_storage` (shared by every page, as in Arbitrage). On the Gilded Compass page the key is kept only there.
 - **Wrong-key recovery (0.5.2):** in Torn PDA every open tab keeps its own copy of the key and of the saved state, so one tab with an
   out-of-date key (e.g. after the player made a new key) used to save "needs setup" and leave the 🧭 box stuck on "Torn rejected the
   API key". Now a Torn code 2 first tries the shared copy, this page's copy, PDA's key and the same key again (`recoverKey`) and keeps
