@@ -563,11 +563,35 @@ async function postItems(req, env, me) {
   return json({ ok: true });
 }
 
+// Content-Security-Policy reports (public/_headers, report-only for now): what the policy would have blocked on a visitor's
+// browser. Only logged (Cloudflare dashboard: Worker > Observability > logs, search "csp"), never stored and no database use.
+// Addresses lose their ?query and #part (a key or sign-in can't end up in the logs); a repeat is logged once per 10 minutes.
+const CSP_SEEN = new Map();
+async function cspReport(req) {
+  if (Number(req.headers.get('Content-Length') || 0) > 20000) return new Response(null, { status: 413 });
+  let body; try { body = JSON.parse((await req.text()).slice(0, 20000)); } catch (e) { return new Response(null, { status: 204 }); }
+  const list = Array.isArray(body) ? body.map(r => r && r.body) : [body && body['csp-report']]; // Reporting API, or report-uri
+  const bare = u => String(u || '').replace(/[?#].*$/, '').slice(0, 200);
+  for (const r of list.filter(x => x && typeof x === 'object').slice(0, 10)) {
+    const g = (...ks) => { for (const k of ks) if (r[k] != null && r[k] !== '') return String(r[k]).slice(0, 200); return ''; };
+    const line = { directive: g('effective-directive', 'effectiveDirective', 'violated-directive'), blocked: bare(g('blocked-uri', 'blockedURL')),
+      page: bare(g('document-uri', 'documentURL')), file: bare(g('source-file', 'sourceFile')), line: g('line-number', 'lineNumber'),
+      sample: g('script-sample', 'sample').slice(0, 60), mode: g('disposition') };
+    const k = JSON.stringify([line.directive, line.blocked, line.file, line.sample]);
+    if (Date.now() - (CSP_SEEN.get(k) || 0) < 600000) continue;
+    if (CSP_SEEN.size > 500) CSP_SEEN.clear();
+    CSP_SEEN.set(k, Date.now());
+    console.log('csp', JSON.stringify(line));
+  }
+  return new Response(null, { status: 204 });
+}
+
 export default {
   // Only /api/* reaches this code; the page itself is served straight from public/.
   async fetch(req, env) {
     const url = new URL(req.url), p = url.pathname, m = req.method;
     if (!p.startsWith('/api/')) return env.ASSETS.fetch(req);
+    if (p === '/api/csp-report' && m === 'POST') return cspReport(req); // (no sign-in, no database)
     try { return await handle(req, env, url, p, m); }
     catch (e) {
       console.error('api error', p, e && e.stack || e);

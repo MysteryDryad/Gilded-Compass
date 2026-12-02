@@ -32,6 +32,19 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   5 s. So most sizes finish as fast as before; a few just under a full minute's share finish later instead of standing still
   (spreading calls out uses next minute's room: a fundamental trade-off). The hard cap (60 a minute, 30 after "too many") is
   unchanged.
+- **Content-Security-Policy (report-only since 2026-12-02)**: `public/_headers` sends `Content-Security-Policy-Report-Only`:
+  scripts only from this site (`'self'`, so no inline `<script>`, no `onclick=`, no `eval`), styles from this site, inline
+  styles and Google Fonts, fonts from fonts.gstatic.com, connections only to this site, no plugins, no `<base>`, no form
+  posts, no framing. Report-only blocks nothing: the browser only reports what it *would* block, to its console and to
+  `POST /api/csp-report`, which the Worker writes to its log (Cloudflare dashboard: the Worker > Observability > search
+  `csp`; addresses without `?query`/`#part`, a repeat once per 10 minutes, nothing stored). Reports from players' phones
+  (Torn PDA has no console) show up there too: a `script-src-elem` report with `"blocked":"inline"` and a sample starting
+  `// ==UserScript==` would mean a userscript manager injects scripts in a way the policy would block. **To switch it on**:
+  rename the header to `Content-Security-Policy` (keep `report-uri`: it then reports what it blocked). Anything new from
+  outside (another font host, a script from elsewhere, images) must be added to the policy first. Tested enforced (test
+  `csp.js`: the page, Check now, the userscript link-up and the filters work, nothing blocked, with the userscript injected
+  the way managers do it); the other browser tests inject the userscript as inline `<script>` tags, which an enforced policy
+  blocks, so they would need `bypassCSP: true` in the browser context then.
 - **Security and bug review fixes (0.5.15, schema v13)**, from an outside review of 0.5.14:
   - **The key is never saved on the Gilded Compass page.** In Torn PDA (or without GM storage) the page's own storage is the
     site's `localStorage`: `sset('apikey')` there writes `""` instead (`noLocalKey()`), `loadShared` removes an earlier copy, and
@@ -60,7 +73,7 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
     works, the page keeps using the address: `keyInAddress` in the debug sample; v1 calls always use `?key=`); the 🧭 link no
     longer carries `#t=` and the page ignores a `#t=` whenever the userscript can hand over its own sign-in (0.5.0+), so a link
     made by someone else can't sign the page into their account; the debug sample and its card say they include a few raw
-    purchase log entries and sellers' bazaar replies. Not done yet: a Content-Security-Policy (the page script is inline).
+    purchase log entries and sellers' bazaar replies. The Content-Security-Policy followed on 2026-12-02 (above).
 - **Visited = recently (page only)**: the Visited / Not visited filters use `glowing(id)`: a visit within the glow time chosen in
   ⚙ (`gc_span`: 30 min, 1 hour, 4 hours, 1 day) and after Reset glow (`gc_resetAt`). They used to count any visit ever made on
   this device, which a phone can't show (the card's "✓ visited" line is hidden on phones), so "Not visited" looked wrong. The
@@ -110,7 +123,9 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
 | `src/logic.mjs` | Pure Worker logic (change detection, validation, tokens). Tested in `test.js`. |
 | `public/aggregate.js` | Totals per seller and item type, run **in the browser**; `forTypes` gives the totals for several picked item types at once (a purchase counts once if any of its items is picked) (free Workers get ~10 ms CPU per request). Tested in `test.js`: 23k purchases in ~25 ms. |
 | `public/index.html` | The page (no build). Without the userscript (or before it is set up, or signed out) a gate screen with Torn's API-key disclosure table, then the **Compass cards** design: an "Open now · your regulars" strip (15 regulars: pinned first, then most bought from; shown as open only if the userscript saw them open in the last 5 minutes), a sticky search / sort / Check now bar, a one-line summary, item-type chips with icons, and one card per seller (rank, gold seal: filled = open, hollow = closed, dashed = not checked yet; top item types as icons; buys, items, spent; visit glow; note). Seller names and the strip open the seller's bazaar, `https://www.torn.com/bazaar.php?userId=<id>#/` (the id must come before the `#`, or Torn shows your own bazaar; `#/` on the end, as TornTools and Torn PDA do); the small [id] opens their profile. |
-| `public/_headers` | Security headers for the page. |
+| `public/theme.js` | The colour mode (light / dark / device), loaded in the head so it applies before the page draws. |
+| `public/app.js` | Everything the page does in the browser (was inline in `index.html`; files only, so the Content-Security-Policy can allow `'self'` scripts only). Loaded right after `aggregate.js`. |
+| `public/_headers` | Security headers for the page, including the Content-Security-Policy (report-only for now, see below). |
 | `wrangler.toml` | Assets, D1 binding, hourly housekeeping cron. |
 | `schema.sql` | Copy of the tables (the Worker creates them itself). |
 
