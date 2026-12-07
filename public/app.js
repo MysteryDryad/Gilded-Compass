@@ -735,9 +735,10 @@
     visits = {}; resetAt = 0; ls.set('visits', visits); ls.set('resetAt', 0);
     if (st.visit !== 'any' || st.sort === 'visit') render(); else refreshGlow();
   });
-  // Visiting a seller: click or middle-click on their name, id or strip entry. Only classes and text change.
+  // Visiting a seller: click or middle-click on their name or strip entry (both open their bazaar). Their [id] opens their
+  // profile, not their bazaar, so it doesn't count. Only classes and text change.
   function markVisit(e) {
-    const a = e.target.closest('a.sl'); if (!a) return;
+    const a = e.target.closest('a.sl'); if (!a || !/\/bazaar\.php/.test(a.getAttribute('href') || '')) return;
     if (e.type === 'auxclick' && e.button !== 1) return;
     const holder = a.closest('[data-id]'), id = Number(holder.dataset.id);
     visits[id] = Date.now(); ls.set('visits', visits);
