@@ -92,6 +92,17 @@ const eq = (name, a, b) => { const ok = JSON.stringify(a) === JSON.stringify(b);
   eq('bearer garbage', L.bearer('Basic abc'), null);
   eq('key shape', [L.looksLikeKey('AbCdEfGh12345678'), L.looksLikeKey('short'), L.looksLikeKey('AbCdEfGh1234567!')], [true, false, false]);
   eq('check result ok', L.validResult(['123', true, 1, 0]), [123, 1, 1, 0]);
+  // item search: single items, alone or with item types
+  {
+    const P = [[100, 1, [[3, 2]], 10, 20], [101, 1, [[5, 7]], 10, 70], [102, 2, [[3, 4], [9, 1]], 5, 25], [103, 3, [[9, 6]], 2, 12]];
+    const T = { 3: ['Camel Plushie', 'Plushie'], 5: ['Dahlia', 'Flower'], 9: ['Lion Plushie', 'Plushie'] };
+    const A = G; // public/aggregate.js
+    const one = A.forTypes(P, T, [], [3]);
+    eq('item search: only that item counts', [...one].sort((a, b) => a[0] - b[0]), [[1, [1, 2, 20]], [2, [1, 4, 20]]]);
+    eq('item search: two items combine', [...A.forTypes(P, T, [], [3, 9])].sort((a, b) => a[0] - b[0]), [[1, [1, 2, 20]], [2, [1, 5, 25]], [3, [1, 6, 12]]]);
+    eq('item search + an item type combine', [...A.forTypes(P, T, ['Flower'], [9])].sort((a, b) => a[0] - b[0]), [[1, [1, 7, 70]], [2, [1, 1, 5]], [3, [1, 6, 12]]]);
+    eq('no items, no types: nothing', A.forTypes(P, T, [], []).size, 0);
+  }
   eq('check result: missing defaults to 0', L.validResult([5, 0, 0]), [5, 0, 0, 0]);
   eq('check result: private bazaar (2)', L.validResult([5, 0, 1, 2]), [5, 0, 1, 2]);
   eq('check result rejects missing 3', L.validResult([5, 0, 1, 3]), null);

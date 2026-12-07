@@ -87,6 +87,24 @@ header.brand { padding: 20px 0 10px; display: flex; align-items: center; gap: 14
 .bar-top.stuck { box-shadow: 0 8px 12px -12px rgba(0, 0, 0, .5); }
 #q { flex: 1; min-width: 0; padding: 10px 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); outline: none; }
 #q:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var(--glow); }
+/* item search: suggestions under the search box (and under the Items box in Filters); picked items as chips */
+.qwrap { position: relative; flex: 1; min-width: 0; }
+.qwrap #q { width: 100%; }
+#itemQ { width: 100%; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--text); outline: none; font: inherit; }
+#itemQ:focus { border-color: var(--gold); box-shadow: 0 0 0 3px var(--glow); }
+.itemrow { max-width: 420px; margin-bottom: 8px; }
+.sug { position: absolute; left: 0; width: max(100%, min(360px, calc(100vw - 32px))); top: calc(100% + 4px); z-index: 30; box-sizing: border-box; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: var(--shadow); padding: 4px; max-height: 320px; overflow: auto; }
+.sug .h { padding: 6px 10px 2px; color: var(--muted); font-size: 11.5px; letter-spacing: .04em; text-transform: uppercase; }
+.sug button { display: flex; width: 100%; gap: 8px; align-items: center; border: 0; background: none; color: var(--text); text-align: left;
+  padding: 8px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 14px; }
+.sug button:hover, .sug button[aria-selected="true"] { background: var(--card2); }
+.sug .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sug .n { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.itembar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
+.itembar[hidden] { display: none; }
+.itembar .lbl { margin: 0 2px 0 0; }
+.chip.ichip b { margin-left: 2px; }
 #sort { padding: 9px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); }
 #filtersBtn { display: none; }
 #checkMsg { color: var(--muted); font-size: 12.5px; }
@@ -276,7 +294,7 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
     </section>
 
     <div class="bar-top" id="bartop">
-      <input id="q" type="search" placeholder="Search a seller, id or note  ( / )" autocomplete="off" aria-label="Search sellers">
+      <div class="qwrap"><input id="q" type="search" placeholder="Search a seller, id, note or item  ( / )" autocomplete="off" aria-label="Search sellers or an item you bought"><div class="sug" id="qSug" role="listbox" aria-label="Items you bought" hidden></div></div>
       <select id="sort" aria-label="Sort sellers">
         <option value="rank">Most bought from</option><option value="i">Most items</option><option value="s">Most spent</option>
         <option value="open">Open first</option><option value="visit">Recently visited</option><option value="name">Name A–Z</option>
@@ -286,11 +304,16 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
       <span id="checkMsg"></span>
     </div>
 
+    <div class="itembar" id="itemBar" hidden></div>
+
     <section id="filters">
       <div class="bearings" id="bearings"></div>
       <div id="sortRow"><span class="lbl">Sort</span><select id="sort2" aria-label="Sort sellers"></select></div>
       <div class="lbl chipsHint">Item types: tap several to combine them</div>
       <div class="chips" id="chips"></div>
+      <div class="lbl chipsHint">Items: find one you bought (pick several to combine them)</div>
+      <div class="itemrow"><div class="qwrap"><input id="itemQ" type="search" placeholder="Find an item, e.g. camel" autocomplete="off" aria-label="Find an item you bought"><div class="sug" id="itemSug" role="listbox" aria-label="Items you bought" hidden></div></div></div>
+      <div class="chips" id="itemChips"></div>
       <div class="controls">
         <span class="seg" role="group" aria-label="Bazaar">
           <button data-baz="any" aria-pressed="true">Any</button><button data-baz="open" aria-pressed="false">Open</button><button data-baz="closed" aria-pressed="false">Closed</button>

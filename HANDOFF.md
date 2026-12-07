@@ -32,6 +32,14 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   5 s. So most sizes finish as fast as before; a few just under a full minute's share finish later instead of standing still
   (spreading calls out uses next minute's room: a fundamental trade-off). The hard cap (60 a minute, 30 after "too many") is
   unchanged.
+- **Item search (free, page only)**: the search box also finds items you bought (suggestions under it: "Items you bought",
+  most bought first, names starting with what you typed first, or an item id), and Filters has an Items box doing the same.
+  A picked item (`st.items`, remembered in `gc_filters.items`, counted in "Filters (N)", cleared by Clear all) shows only the
+  sellers you bought it from, **ranked by how many you bought** (then purchases), and each card shows how many of each
+  picked item (up to 3). Several items, and items with item types, combine (any of them; `GCAgg.forTypes(…, types,
+  itemIds)`). Picked items show as chips under the search box (always in view on phones) and in Filters. While typing, the
+  list also matches sellers by the name of an item you bought from them. No Torn calls, no database. Not part of a bazaar
+  run (there is none yet).
 - **Content-Security-Policy (report-only since 2026-12-02)**: `public/_headers` sends `Content-Security-Policy-Report-Only`:
   scripts only from this site (`'self'`, so no inline `<script>`, no `onclick=`, no `eval`), styles from this site, inline
   styles and Google Fonts, fonts from fonts.gstatic.com, connections only to this site, no plugins, no `<base>`, no form

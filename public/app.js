@@ -51,18 +51,30 @@
   const savedF = (() => {
     const f = ls.get('filters', null) || {};
     return { chips: Array.isArray(f.chips) ? f.chips.filter(c => typeof c === 'string' && c && c.length <= 60).slice(0, 40) : [],
+      items: Array.isArray(f.items) ? f.items.map(Number).filter(n => Number.isInteger(n) && n > 0 && n < 1e7).slice(0, 20) : [],
       baz: ['any', 'open', 'closed'].includes(f.baz) ? f.baz : 'any', visit: ['any', 'yes', 'no'].includes(f.visit) ? f.visit : 'any' };
   })();
-  const st = { q: '', chips: new Set(savedF.chips), baz: savedF.baz, visit: savedF.visit, sort: ls.get('sort', 'rank'), shown: PAGE }; // chips: item types picked (none = everything)
-  const saveFilters = () => ls.set('filters', { chips: [...st.chips], baz: st.baz, visit: st.visit });
+  const st = { q: '', chips: new Set(savedF.chips), items: new Set(savedF.items), baz: savedF.baz, visit: savedF.visit, sort: ls.get('sort', 'rank'), shown: PAGE }; // chips: item types picked (none = everything)
+  const saveFilters = () => ls.set('filters', { chips: [...st.chips], items: [...st.items], baz: st.baz, visit: st.visit });
   let INRANGE = [], PICKED = null; // purchases inside the 60 days; totals for the picked item types ({ key, by })
   // Totals per seller for the picked item types (worked out again only when the pick or the data changes).
   function picked() {
-    const key = [...st.chips].sort().join('|');
-    if (!PICKED || PICKED.key !== key) PICKED = { key, by: GCAgg.forTypes(INRANGE, ITEMS, st.chips) };
+    const key = [...st.chips].sort().join('|') + '#' + [...st.items].sort().join(',');
+    if (!PICKED || PICKED.key !== key) {
+      const per = new Map(); // seller -> Map(item -> how many), for the picked items only
+      if (st.items.size) for (const p of INRANGE) for (const [it, q] of p[2] || []) {
+        if (!st.items.has(Number(it))) continue;
+        const m = per.get(Number(p[1])) || new Map(); m.set(Number(it), (m.get(Number(it)) || 0) + Number(q)); per.set(Number(p[1]), m);
+      }
+      PICKED = { key, by: GCAgg.forTypes(INRANGE, ITEMS, st.chips, st.items), per };
+    }
     return PICKED.by;
   }
-  const chipLabel = () => [...st.chips].join(' + ');
+  const filtering = () => st.chips.size > 0 || st.items.size > 0; // item types or items picked
+  const itemName = id => (ITEMS[id] && ITEMS[id][0]) || 'Item #' + id;
+  const itemType = id => (ITEMS[id] && ITEMS[id][1]) || 'Unknown';
+  const itemsFor = id => { picked(); const m = PICKED.per.get(id); return m ? [...m].sort((a, b) => b[1] - a[1]).slice(0, 3) : []; };
+  const chipLabel = () => [...st.chips].concat([...st.items].map(itemName)).join(' + ');
   let list = [], hiddenNoBazaar = 0;
   let token = ls.get('token', null), started = false;
   let busyUntil = 0, renderTimer = null;
@@ -113,19 +125,20 @@
     const q = st.q.trim().toLowerCase();
     let out = [];
     hiddenNoBazaar = 0;
-    const pickedBy = st.chips.size ? picked() : null;
+    const pickedBy = filtering() ? picked() : null;
     for (const s of DATA.sellers) {
       if (baz(s.id) === 'none') { hiddenNoBazaar++; continue; } // no bazaar (or account gone): never on the site
-      const v = st.chips.size ? pickedBy.get(s.id) : s.tot; // any of the picked item types
+      const v = pickedBy ? pickedBy.get(s.id) : s.tot; // any of the picked item types or items
       if (v) out.push({ s, v });
     }
-    out.sort((a, b) => b.v[0] - a.v[0] || b.v[1] - a.v[1] || a.s.id - b.s.id);
+    // with items picked: where you bought the most of them; otherwise most purchases first
+    out.sort(st.items.size ? (a, b) => b.v[1] - a.v[1] || b.v[0] - a.v[0] || a.s.id - b.s.id : (a, b) => b.v[0] - a.v[0] || b.v[1] - a.v[1] || a.s.id - b.s.id);
     out.forEach((x, i) => { x.rank = i + 1; });
     out = out.filter(x => {
       const id = x.s.id;
       if (q) {
         const hay = (nameOf(id) || '') + ' ' + id + ' ' + (notes[id] || '');
-        if (!hay.toLowerCase().includes(q)) return false;
+        if (!hay.toLowerCase().includes(q) && !boughtItemNamed(id, q)) return false; // (or an item you bought from them)
       }
       const b = baz(id);
       if (st.baz === 'open' && b !== 'open') return false;
@@ -150,12 +163,14 @@
   }
   function cardHtml(x, maxP) {
     const id = x.s.id, nm = nameOf(id), note = notes[id], v = visitedAt(id), pin = pinned(id), none = !x.v[0];
-    const types = topTypes(x.s, 3).map(([t, c]) => `<span title="${esc(t)}"><span class="ic">${icon(t)}</span><b>${fmt(c[1])}</b></span>`).join('');
-    const ones = x.s.t[ONE] && !st.chips.size ? `<span title="$1 items"><span class="ic">${icon(ONE)}</span><b>${fmt(x.s.t[ONE][1])}</b></span>` : '';
+    const types = st.items.size
+      ? itemsFor(id).map(([it, q]) => `<span title="${esc(itemName(it))}"><span class="ic">${icon(itemType(it))}</span><b>${fmt(q)}</b>&nbsp;${esc(itemName(it))}</span>`).join('')
+      : topTypes(x.s, 3).map(([t, c]) => `<span title="${esc(t)}"><span class="ic">${icon(t)}</span><b>${fmt(c[1])}</b></span>`).join('');
+    const ones = x.s.t[ONE] && !filtering() ? `<span title="$1 items"><span class="ic">${icon(ONE)}</span><b>${fmt(x.s.t[ONE][1])}</b></span>` : '';
     const why = pin && (note || (KEEPS.get(id) || {}).note) ? 'it is pinned and has a note' : pin ? 'it is pinned' : 'it has a note';
     return `<article class="cardx${glowing(id) ? ' hl' : ''}${pin ? ' pinned' : ''}" data-id="${id}">
       <div class="ct">
-        <div class="ctl"><span class="rank" title="Rank by purchases${st.chips.size ? ' (' + esc(chipLabel()) + ')' : ''}">${none ? '–' : x.rank}</span>${pin ? '<span class="pinmark" title="Pinned: always on your list">📌</span>' : ''}
+        <div class="ctl"><span class="rank" title="Rank by ${st.items.size ? 'how many you bought' : 'purchases'}${filtering() ? ' (' + esc(chipLabel()) + ')' : ''}">${none ? '–' : x.rank}</span>${pin ? '<span class="pinmark" title="Pinned: always on your list">📌</span>' : ''}
         <div class="whois"><a class="sl nm${nm ? '' : ' unk'}" href="${bazaar(id)}" target="_blank" rel="noopener noreferrer" title="${nm ? esc(nm) + ': open their bazaar' : 'Open their bazaar'}">${nm ? esc(nm) : 'Player ' + id}</a><a class="sl sid" href="${profile(id)}" target="_blank" rel="noopener noreferrer" title="Open their profile">[${id}]</a></div></div>
         <div class="ctm"><button class="rmbtn" data-rm="${id}" title="Remove from your list" aria-label="Remove ${esc(nm || 'player ' + id)} from your list"><i></i></button></div>
         <div class="ctr">${seal(id)}</div>
@@ -182,13 +197,13 @@
     $('moreBtn').hidden = list.length <= st.shown;
     $('moreBtn').textContent = `Show ${Math.min(PAGE, list.length - st.shown)} more`;
     $('showing').textContent = list.length ? `${fmt(shown.length)} of ${fmt(list.length)} sellers` : '';
-    renderStrip(); renderBearings(); renderChips(); renderFilterCount(); renderStatus();
+    renderStrip(); renderBearings(); renderChips(); renderItems(); renderFilterCount(); renderStatus();
     checkShownSoon(); // cards shown for the first time (Show more, filters, search) get checked
   }
   // Why nothing matches: filters combine (Open + Not visited = open and not visited), and a seller not checked yet is neither
   // open nor closed. Says so, and offers to clear the filters.
   function emptyWhy() {
-    const picked = [...st.chips].concat(st.baz !== 'any' ? [st.baz === 'open' ? 'Open' : 'Closed'] : [], st.visit !== 'any' ? [st.visit === 'yes' ? 'Visited' : 'Not visited'] : []);
+    const picked = [...st.chips].concat([...st.items].map(itemName), st.baz !== 'any' ? [st.baz === 'open' ? 'Open' : 'Closed'] : [], st.visit !== 'any' ? [st.visit === 'yes' ? 'Visited' : 'Not visited'] : []);
     const unchecked = st.baz !== 'any' ? DATA.sellers.filter(s => baz(s.id) === 'unchecked').length : 0;
     let t = picked.length ? `No sellers match ${esc(picked.join(' + '))}` + (picked.length > 1 ? ' together' : '') : 'No sellers match this search';
     if (unchecked) t += `: ${fmt(unchecked)} of your sellers haven't been checked yet, so they can't count as ${st.baz} yet. Press Check now`;
@@ -314,7 +329,7 @@
     $('chips').innerHTML = chip('', 'Everything', '🧭', null) + types.map(t => chip(t, t, icon(t), tt[t])).join('');
   }
   function renderFilterCount() {
-    const n = st.chips.size + (st.baz !== 'any' ? 1 : 0) + (st.visit !== 'any' ? 1 : 0);
+    const n = st.chips.size + st.items.size + (st.baz !== 'any' ? 1 : 0) + (st.visit !== 'any' ? 1 : 0);
     $('filtersBtn').textContent = n ? `Filters (${n})` : 'Filters';
     $('clearFilters').hidden = !n;
   }
@@ -610,9 +625,92 @@
   }));
   $('empty').addEventListener('click', e => { if (e.target.closest('[data-clearall]')) $('clearFilters').click(); });
   $('clearFilters').addEventListener('click', () => {
-    st.chips.clear(); st.baz = 'any'; st.visit = 'any'; st.shown = PAGE; saveFilters(); syncSegs();
+    st.chips.clear(); st.items.clear(); st.baz = 'any'; st.visit = 'any'; st.shown = PAGE; saveFilters(); syncSegs();
     render();
   });
+  // ---------- item search (free): any item you bought, from the search box or the Items box in Filters ----------
+  // Suggestions come from your purchases in range (most bought first; names starting with what you typed first, or an item id).
+  // A picked item shows only the sellers you bought it from, ranked by how many; several items (and item types) combine.
+  let ITEMTOT = null;
+  function itemTotals() { // item id -> [how many, purchases], over your purchases in range
+    if (ITEMTOT && ITEMTOT.src === INRANGE) return ITEMTOT.m;
+    const m = new Map();
+    for (const p of INRANGE) {
+      const seen = new Set();
+      for (const [it, q] of p[2] || []) { const k = Number(it), v = m.get(k) || [0, 0]; v[0] += Number(q) || 0; if (!seen.has(k)) { v[1]++; seen.add(k); } m.set(k, v); }
+    }
+    ITEMTOT = { src: INRANGE, m };
+    return m;
+  }
+  // seller -> item ids you bought from them (in range): the search box also finds sellers by an item's name
+  function boughtItemNamed(seller, q) {
+    if (q.length < 2) return false;
+    if (!ITEMTOT || ITEMTOT.src !== INRANGE || !ITEMTOT.by) {
+      itemTotals();
+      const by = new Map();
+      for (const p of INRANGE) { const s = Number(p[1]), set = by.get(s) || new Set(); for (const [it] of p[2] || []) set.add(Number(it)); by.set(s, set); }
+      ITEMTOT.by = by;
+    }
+    const set = ITEMTOT.by.get(seller);
+    if (set) for (const it of set) if (itemName(it).toLowerCase().includes(q)) return true;
+    return false;
+  }
+  function itemMatches(text) {
+    const q = String(text || '').trim().toLowerCase();
+    if (!q || (q.length < 2 && !/^\d+$/.test(q))) return [];
+    const out = [];
+    for (const [id, v] of itemTotals()) {
+      if (st.items.has(id)) continue;
+      const nm = itemName(id).toLowerCase(), exact = String(id) === q;
+      if (!exact && !nm.includes(q)) continue;
+      out.push({ id, v, first: exact || (' ' + nm).includes(' ' + q) ? 0 : 1 }); // a word starting with it comes first
+    }
+    return out.sort((a, b) => a.first - b.first || b.v[0] - a.v[0] || a.id - b.id).slice(0, 8);
+  }
+  function showSug(input, box) {
+    const list = itemMatches(input.value);
+    box._list = list; box._sel = -1;
+    if (!list.length) { box.hidden = true; box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="h">Items you bought</div>' + list.map(x => `<button type="button" role="option" aria-selected="false" data-item="${x.id}">`
+      + `<span class="ic">${icon(itemType(x.id))}</span><span class="nm">${esc(itemName(x.id))}</span><span class="n">${fmt(x.v[0])} bought</span></button>`).join('');
+    box.hidden = false;
+  }
+  function pickItem(id, input, box) {
+    st.items.add(Number(id)); st.shown = PAGE; box.hidden = true;
+    input.value = ''; if (input === $('q')) st.q = '';
+    saveFilters(); render();
+  }
+  function wireItemSearch(input, box) {
+    input.addEventListener('input', () => showSug(input, box));
+    input.addEventListener('focus', () => showSug(input, box));
+    input.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== input) box.hidden = true; }, 200)); // (not if you came straight back)
+    input.addEventListener('keydown', e => {
+      const list = box._list || [];
+      if (box.hidden || !list.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        box._sel = (box._sel + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length;
+        box.querySelectorAll('[role=option]').forEach((b, i) => b.setAttribute('aria-selected', String(i === box._sel)));
+      } else if (e.key === 'Enter' && box._sel >= 0) { e.preventDefault(); pickItem(list[box._sel].id, input, box); }
+      else if (e.key === 'Escape') box.hidden = true;
+    });
+    box.addEventListener('mousedown', e => e.preventDefault()); // the box stays open for the click
+    box.addEventListener('click', e => { const b = e.target.closest('[data-item]'); if (b) pickItem(b.dataset.item, input, box); });
+  }
+  wireItemSearch($('q'), $('qSug'));
+  wireItemSearch($('itemQ'), $('itemSug'));
+  // the picked items: under the search box (always in view) and in Filters; ✕ takes one off
+  function renderItems() {
+    const chips = [...st.items].map(id => `<button class="chip ichip" data-unitem="${id}" aria-pressed="true" title="Show all items again (remove ${esc(itemName(id))})">`
+      + `<span class="ic">${icon(itemType(id))}</span>${esc(itemName(id))}<b>✕</b></button>`).join('');
+    $('itemBar').hidden = !st.items.size;
+    $('itemBar').innerHTML = st.items.size ? `<span class="lbl">Item${st.items.size > 1 ? 's' : ''}:</span>${chips}` : '';
+    $('itemChips').innerHTML = chips;
+  }
+  ['itemBar', 'itemChips'].forEach(k => $(k).addEventListener('click', e => {
+    const b = e.target.closest('[data-unitem]'); if (!b) return;
+    st.items.delete(Number(b.dataset.unitem)); st.shown = PAGE; saveFilters(); render();
+  }));
   $('chips').addEventListener('click', e => {
     const c = e.target.closest('[data-chip]'); if (!c) return;
     const v = c.dataset.chip;
