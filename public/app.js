@@ -1025,7 +1025,7 @@
         <li>Paste the new key in the 🧭 settings and tap Save. Your list opens once the key has everything.</li></ol>`,
         '<a class="btn gold" href="https://www.torn.com/" target="_blank" rel="noopener noreferrer">Open Torn ↗</a> <button class="btn" data-gate="retry">I\'ve done it</button>'],
       deleted: ['Your data is deleted',
-        '<p>Everything this site kept for you is gone. To stop sending purchases, remove the 🧭 userscript too; otherwise it signs in again and sends them on its next sync.</p>',
+        '<p>Everything this site kept for you is gone, except your premium if it is still running (it is there until it runs out if you come back) and a note that you had the free trial. To stop sending purchases, remove the 🧭 userscript too; otherwise it signs in again and sends them on its next sync.</p>',
         '<button class="btn" data-gate="retry">Sign in again</button>']
     }[kind];
     $('gateTitle').textContent = T[0]; $('gateBody').innerHTML = T[1]; $('gateActions').innerHTML = T[2];
