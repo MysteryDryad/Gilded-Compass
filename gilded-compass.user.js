@@ -4,7 +4,7 @@
 // @version      0.5.17
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
-// @antifeature  payment Premium (3 months of history instead of 60 days) after a free 2-week trial: sent as a Xanax to the site owner in Torn
+// @antifeature  payment Premium (3 months of history; bazaar runs, coming soon) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
 // @homepageURL  https://github.com/MysteryDryad/Gilded-Compass
 // @supportURL   https://github.com/MysteryDryad/Gilded-Compass/issues
 // @match        https://www.torn.com/*
@@ -43,8 +43,9 @@
  *   Gilded Compass page itself. It is sent to api.torn.com, and to the Gilded Compass site when you sign in, to confirm who
  *   you are (the site does not store it). A sign-in lasts 180 days, or until you sign out or delete your data. In Torn PDA
  *   it can use PDA's key.
- * - Premium (free 2-week trial for everyone, then a Xanax sent to the site owner in Torn): 3 months of history instead of 60
- *   days. On the site owner's own account only, this script also reads the owner's "Item receive" log to see who sent one.
+ * - Premium (free 2-week trial for everyone, then a Xanax sent to the site owner in Torn with the message "Gilded Compass"):
+ *   3 months of history instead of 60 days, and bazaar runs (coming soon; runs are premium only). On the site owner's own
+ *   account only, this script also reads the owner's "Item receive" log to see who sent one.
  */
 (function () {
   'use strict';
@@ -843,7 +844,9 @@
           if (e.details && e.details.id && Number(e.details.id) !== state.payType) continue; // only "Item receive"
           if (ts > newest) newest = ts;
           entries.push({ id: String(e.id), ts, sender: Number(d.sender || d.from) || null, anonymous: !!d.anonymous,
-            items: (Array.isArray(d.items) ? d.items : []).map(it => [Number(it && it.id), Number(it && (it.qty != null ? it.qty : it.quantity)) || 0]) });
+            items: (Array.isArray(d.items) ? d.items : []).map(it => [Number(it && it.id), Number(it && (it.qty != null ? it.qty : it.quantity)) || 0]),
+            // the message sent with it (only a Xanax with "Gilded Compass" in it counts; the site doesn't keep it)
+            message: Object.values(d).filter(v => typeof v === 'string').join(' ').slice(0, 300) });
         }
         if (arr.length < 100) break;
         to = Math.min(...arr.map(e => Number(e.timestamp) || Infinity)); // the next, older page (an entry at the edge counts once)

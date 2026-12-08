@@ -366,17 +366,22 @@
     const status = premOn() ? `⭐ ${premTrial() ? 'Free trial' : 'Premium'} · ${daysText(premLeft())} left (until ${esc(until)})`
       : PREMIUM.until ? `No premium (it ended ${esc(until)})` : 'No premium';
     box.innerHTML = `<h3>⭐ Premium</h3><p class="premst">${status}</p>
-      <p><b>What you get:</b> ${PREMIUM.days ? Math.round(PREMIUM.days / 30) : 3} months of purchase history instead of ${PREMIUM.freeDays || 60} days. Your 🧭 userscript fills in the older purchases on its next sync. More premium features are on the way.</p>
-      <p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} (Items › Xanax › Send). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn.</p>
+      <p><b>What you get with premium:</b></p>
+      <ul class="premlist">
+        <li><b>${PREMIUM.days ? Math.round(PREMIUM.days / 30) : 3} months of purchase history</b> instead of ${PREMIUM.freeDays || 60} days. Your 🧭 userscript fills in the older purchases on its next sync.</li>
+        <li><b>Bazaar runs</b> <span class="soon">coming soon</span>: go through your sellers one after another. A bar on Torn takes you to the next open bazaar with one tap; run your whole list or just what your filters show, and save the runs you do often. Runs are premium only.</li>
+      </ul>
+      <p><b>Free for everyone:</b> your list of sellers, open/closed checks, filters, item search, pins and notes.</p>
+      <p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b> (Items › Xanax › Send, and type Gilded Compass in the message box). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn. <b>A Xanax without that message isn't counted.</b></p>
       ${!premOn() && PREMIUM.until ? `<p>Your older purchases are kept for 30 days after premium ends, in case you come back.</p>` : ''}`;
   }
   function premNotice() {
     if (!PREMIUM || !ME) return '';
     const left = PREMIUM.until - premNow();
     let key = '', text = '';
-    if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases. See ⚙ Settings › Premium.`; }
-    else if (premOn() && left <= 3 * 86400) { key = 'soon:' + PREMIUM.until; text = `⭐ Your ${premTrial() ? 'free trial' : 'premium'} ends in <b>${daysText(premLeft())}</b>. To keep 3 months of history, send 1 Xanax to ${ownerText()} in Torn (each adds ${daysText(PREMIUM.daysPerXanax || 14)}).`; }
-    else if (!premOn() && PREMIUM.until && premNow() - PREMIUM.until < 7 * 86400) { key = 'ended:' + PREMIUM.until; text = `⭐ Your premium ended. Your list shows the last 60 days again; older purchases are kept 30 days in case you come back. Send 1 Xanax to ${ownerText()} to restart it.`; }
+    if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases, and bazaar runs are coming. See ⚙ Settings › Premium.`; }
+    else if (premOn() && left <= 3 * 86400) { key = 'soon:' + PREMIUM.until; text = `⭐ Your ${premTrial() ? 'free trial' : 'premium'} ends in <b>${daysText(premLeft())}</b>. To keep premium (3 months of history, and bazaar runs when they arrive), send 1 Xanax to ${ownerText()} in Torn with the message <b>Gilded Compass</b> (each adds ${daysText(PREMIUM.daysPerXanax || 14)}).`; }
+    else if (!premOn() && PREMIUM.until && premNow() - PREMIUM.until < 7 * 86400) { key = 'ended:' + PREMIUM.until; text = `⭐ Your premium ended. Your list shows the last 60 days again; older purchases are kept 30 days in case you come back. Send 1 Xanax to ${ownerText()} with the message <b>Gilded Compass</b> to restart it.`; }
     if (!key || ls.get('premDismiss', '') === key) return '';
     return `<div class="notice prem"><span>${text}</span><button class="btn small" type="button" data-premok="${esc(key)}">OK</button></div>`;
   }
@@ -1063,7 +1068,7 @@
   $('forgetBtn').addEventListener('click', async e => {
     const b = e.currentTarget;
     if (!b.classList.contains('armed')) {
-      b.classList.add('armed'); b.textContent = 'Click again to delete all your purchases from this site';
+      b.classList.add('armed'); b.textContent = premOn() && !premTrial() ? `Click again to delete all your data, and your ${daysText(premLeft())} of premium` : 'Click again to delete all your data from this site';
       forgetT = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Delete my data'; }, 5000);
       return;
     }

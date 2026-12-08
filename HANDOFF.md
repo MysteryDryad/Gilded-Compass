@@ -43,18 +43,29 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   the `premium` table since v15), Xanax payments (below), the busiest players today (the daily counters against `DAY_CAP`),
   premium settings (`meta` `premium` = {trialDays, daysPerXanax}, both 14 by default) and the owner's changes (`admin_log`,
   kept a year). A player who hasn't signed in yet can be given premium; it waits for them (their trial goes on top).
-- **⭐ Premium (schema v15, userscript 0.5.17)**: what it gives today: 3 months of purchase history instead of 60 days. Decided
-  for later: the bazaar run is premium.
+- **⭐ Premium (schema v15, userscript 0.5.17)**: 3 months of purchase history instead of 60 days, and **bazaar runs (not built
+  yet; runs are premium only, not free)**: going through your sellers one after another, a bar on Torn that takes you to the
+  next open bazaar with one tap, runs of the whole list or of what the filters show, saved runs. Settings › Premium lists both
+  (runs marked "coming soon") and what stays free (the list, open/closed checks, filters, item search, pins and notes).
   - **Free 2-week trial, once per Torn account**: everyone already on the site got it when v15 went live (migration 15, on top
     of any premium they had); everyone else gets it at their first sign-in (`login`). `premium.trial_at` = when; it is never
-    given twice, and the `premium` row survives "Delete my data".
-  - **Paying: 1 Xanax sent to the site owner in Torn = 14 days** (`daysPerXanax`, changeable in the dashboard; days add on top
-    of the time left). The owner's own userscript reads the owner's "Item receive" log (Torn's log type id looked up by title
+    given twice.
+  - **"Delete my data" removes premium too** (it is the player's data, paid or not): the `premium` row keeps only `trial_at`
+    (`until` 0, no note; deleted outright if they never had a trial), so the trial isn't given again; their `payments` lose
+    `sender`/`uid` (a credited one becomes `deleted`: the log id stays so the same Xanax can't be counted again);
+    `admin_log` rows about them lose `target` and `detail`; their id leaves every `status.neg`. Premium time left is lost
+    (the button says so when they have paid time). Disclosed in "Data storage" and in Settings › Account.
+  - **Paying: 1 Xanax sent to the site owner in Torn with the message "Gilded Compass" = 14 days** (`daysPerXanax`, changeable
+    in the dashboard; days add on top of the time left). Only a Xanax whose message has "Gilded Compass" in it counts
+    (`PAY_MESSAGE`, any capitals, with or without the space): the owner gets Xanax for other things too. The userscript sends
+    the entry's text fields as `message` (Torn's field name isn't documented, so every text value in the entry's data goes);
+    the site checks it and doesn't keep it. Xanax without the message aren't stored; the last read's count of them
+    (`payread.ignored`) shows on the dashboard, so if Torn's log ever stops carrying the message, it shows there. The owner's own userscript reads the owner's "Item receive" log (Torn's log type id looked up by title
     in `torn/logtypes`, 4103) after each of the owner's syncs (`checkPayments`, only when `/api/me` says `owner: true`), from
     `premium_launch` (or the last read, `payfrom` in shared storage) on, up to 1,000 entries a read, and sends them to
-    `POST /api/admin/payments` {entries: [{id, ts, sender, anonymous, items: [[id, qty]]}]} (or {entries: [], error} when the
-    read failed). The site counts each log id once (`payments` table), only Xanax (item 206), only after `premium_launch`;
-    other items are ignored. A known sender is credited at once (`credited`, days = qty × daysPerXanax, in `admin_log`);
+    `POST /api/admin/payments` {entries: [{id, ts, sender, anonymous, items: [[id, qty]], message}]} (or {entries: [], error} when the
+    read failed). The site counts each log id once (`payments` table), only Xanax (item 206) with the message, only after
+    `premium_launch`; other items are ignored. A known sender is credited at once (`credited`, days = qty × daysPerXanax, in `admin_log`);
     an anonymous one is `attention`: the dashboard's "Xanax payments" card shows it with "Give to player id". Undo (two taps)
     takes the days off again. Nobody else's script reads their log for this. Payments only count while the owner has Torn
     open with the userscript (every 15 minutes, or a 🧭 tap); the owner's key needs `log` (the "Create the key for me" key has it).

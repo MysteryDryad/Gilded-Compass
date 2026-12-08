@@ -95,7 +95,7 @@
       <div class="adm-card"><h3>Xanax payments</h3><p id="admRead"></p><div id="admPay"></div></div>
       <div class="adm-card"><h3>Busiest today</h3><div id="admBusy"></div></div>
       <div class="adm-card"><h3>Premium settings</h3>
-        <p>Every player gets the free trial once (new players when they first sign in; everyone who was here at launch got it then). Each Xanax sent to you adds the days below, on top of what they have. A change applies to trials and Xanax from now on.</p>
+        <p>Every player gets the free trial once (new players when they first sign in; everyone who was here at launch got it then). Each Xanax sent to you with the message "Gilded Compass" adds the days below, on top of what they have. A change applies to trials and Xanax from now on.</p>
         <div class="adm-set"><label>Free trial <input id="admTrial" type="number" min="0" max="60"> days</label>
           <label>1 Xanax = <input id="admXan" type="number" min="1" max="365"> days</label><button class="adm-btn gold" id="admSave" type="button">Save</button></div></div>
       <div class="adm-card"><h3>Your changes</h3><div id="admLog"></div></div>
@@ -171,16 +171,18 @@
     const r = j.read;
     $a('admRead').innerHTML = !r ? 'Not read yet. Your 🧭 userscript reads your "Item receive" log after each sync on Torn (every 15 minutes while Torn is open, or when you tap 🧭), and only Xanax received since premium launched (' + esc(dayText(j.launch)) + ') count.'
       : r.error ? `<b style="color:var(--red)">Last try ${esc(ago(r.at, j.now))} failed:</b> ${esc(r.error)} (your key needs log access; "Create the key for me" makes one that has it).`
-      : `Your log was last read ${esc(ago(r.at, j.now))}. Each Xanax adds ${fmt(j.daysPerXanax)} days to the sender's premium; other items are ignored.`;
-    const stat = p => p.status === 'credited' ? `<span class="adm-prem on">+${fmt(p.days)} days</span>` : p.status === 'undone' ? '<span class="adm-prem">Undone</span>' : '<span class="adm-prem" style="color:var(--red)">Needs you</span>';
+      : `Your log was last read ${esc(ago(r.at, j.now))}. Each Xanax sent with the message "Gilded Compass" adds ${fmt(j.daysPerXanax)} days to the sender's premium; other items, and Xanax without that message, are ignored.`
+        + (r.ignored ? ` <b>That read found ${fmt(r.ignored)} Xanax without the message</b> (not counted: if one was meant for Gilded Compass, check your Torn log for who sent it and add days to them in Players).` : '');
+    const stat = p => p.status === 'credited' ? `<span class="adm-prem on">+${fmt(p.days)} days</span>` : p.status === 'undone' ? '<span class="adm-prem">Undone</span>'
+      : p.status === 'deleted' ? '<span class="adm-prem">Player deleted their data</span>' : '<span class="adm-prem" style="color:var(--red)">Needs you</span>';
     $a('admPay').innerHTML = j.rows.length ? j.rows.map(p => `<div class="adm-row" data-log="${esc(p.log_id)}">
         <span class="m">${esc(timeText(p.t))}</span>
-        <span class="p"><b>${fmt(p.qty)} Xanax</b> from ${p.sender ? who(p.sender_name, p.sender) : '<i>an anonymous sender</i>'}${p.uid && p.uid !== p.sender ? ' → given to ' + who(p.uid_name, p.uid) : ''}</span>
+        <span class="p"><b>${fmt(p.qty)} Xanax</b> from ${p.sender ? who(p.sender_name, p.sender) : p.status === 'deleted' ? '<i>a player</i>' : '<i>an anonymous sender</i>'}${p.uid && p.uid !== p.sender ? ' → given to ' + who(p.uid_name, p.uid) : ''}</span>
         ${stat(p)}
         ${p.status === 'credited' ? '<button class="adm-btn danger" data-act="undo" type="button">Undo</button>' : ''}
-        ${p.status !== 'credited' ? '<span class="adm-edit" style="flex-basis:auto;padding:4px 8px"><label>Give to player id <input type="number" data-f="to" min="1" style="width:110px"></label><button class="adm-btn gold" data-act="give" type="button">Give</button></span>' : ''}
+        ${p.status === 'attention' || p.status === 'undone' ? '<span class="adm-edit" style="flex-basis:auto;padding:4px 8px"><label>Give to player id <input type="number" data-f="to" min="1" style="width:110px"></label><button class="adm-btn gold" data-act="give" type="button">Give</button></span>' : ''}
       </div>`).join('')
-      : '<div class="adm-empty">No Xanax received since premium launched.</div>';
+      : '<div class="adm-empty">No Xanax with the message "Gilded Compass" received since premium launched.</div>';
   }
   async function payment(log, body) {
     msg('Saving…');

@@ -4,10 +4,11 @@
 -- last_seen: last opened the list (at most hourly); premium_until / premium_note: unused since v15 (the premium table)
 CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0);
 -- premium per player: until = premium ends then; trial_at = when they got the free 2-week trial (once per Torn account).
--- Kept when a player deletes their data, so they keep time they paid for and don't get a second trial.
+-- "Delete my data" clears the row except trial_at (so the trial isn't given twice).
 CREATE TABLE IF NOT EXISTS premium (uid INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, note TEXT, trial_at INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
 -- Xanax sent to the site owner, read from the owner's "Item receive" log by the owner's userscript: one row per log entry
--- (status: credited, undone, attention = anonymous / no sender); at = when the site took it in
+-- (status: credited, undone, attention = anonymous / no sender, deleted = the player deleted their data: who is gone);
+-- at = when the site took it in. Only Xanax sent with "Gilded Compass" in the message are stored.
 CREATE TABLE IF NOT EXISTS payments (log_id TEXT PRIMARY KEY, t INTEGER NOT NULL, sender INTEGER, qty INTEGER NOT NULL DEFAULT 0, days INTEGER NOT NULL DEFAULT 0, uid INTEGER, status TEXT NOT NULL, at INTEGER NOT NULL);
 -- what the site owner changed in the owner dashboard
 CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT);

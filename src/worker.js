@@ -14,11 +14,12 @@ const SCHEMA = [
   // last_seen: last opened the list (written at most once an hour). premium_until / premium_note: unused since v15 (the
   // premium table)
   'CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0)',
-  // premium per player: until = premium ends then; trial_at = when they got the free trial (once per Torn account). Kept when a
-  // player deletes their data, so they keep time they paid for and don't get a second trial.
+  // premium per player: until = premium ends then; trial_at = when they got the free trial (once per Torn account). "Delete my
+  // data" clears the row except trial_at (so the trial isn't given twice).
   'CREATE TABLE IF NOT EXISTS premium (uid INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, note TEXT, trial_at INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0)',
   // Xanax sent to the site owner, read from the owner's "Item receive" log by the owner's userscript: one row per log entry
-  // (status: credited, undone, needs attention = anonymous / no sender); `at` = when the site took it in
+  // (status: credited, undone, attention = anonymous / no sender, deleted = the player deleted their data: who is gone);
+  // `at` = when the site took it in. Only Xanax sent with "Gilded Compass" in the message are stored.
   'CREATE TABLE IF NOT EXISTS payments (log_id TEXT PRIMARY KEY, t INTEGER NOT NULL, sender INTEGER, qty INTEGER NOT NULL DEFAULT 0, days INTEGER NOT NULL DEFAULT 0, uid INTEGER, status TEXT NOT NULL, at INTEGER NOT NULL)',
   // what the site owner changed in the owner dashboard (who, for whom, what)
   'CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT)',
@@ -424,8 +425,17 @@ async function putTops(req, env, me) {
 }
 // Deletes everything stored for this user. Their sellers stay in the shared bazaar list (public info) but drop out of the top tier.
 // Their premium end date (and Xanax payments) stay, so they keep time they paid for and the free trial isn't given twice.
+// Everything about the player goes, premium included (time left, the Xanax they sent: payments lose who sent them, the owner's
+// dashboard log loses who it was about). Only "this Torn account already had its free trial" (premium.trial_at) stays, so
+// the trial isn't given again at the next sign-in.
 async function forget(env, me) {
   await env.DB.batch([
+    env.DB.prepare('DELETE FROM premium WHERE uid = ?1 AND trial_at = 0').bind(me.uid),
+    env.DB.prepare('UPDATE premium SET until = 0, note = NULL, updated = ?2 WHERE uid = ?1').bind(me.uid, now()),
+    env.DB.prepare('UPDATE payments SET sender = NULL WHERE sender = ?1').bind(me.uid),
+    env.DB.prepare("UPDATE payments SET uid = NULL, status = 'deleted' WHERE uid = ?1").bind(me.uid),
+    env.DB.prepare('UPDATE admin_log SET target = NULL, detail = NULL WHERE target = ?1').bind(me.uid),
+    env.DB.prepare('UPDATE status SET neg = (SELECT json_group_array(value) FROM json_each(status.neg) WHERE value IS NOT ?1) WHERE EXISTS (SELECT 1 FROM json_each(status.neg) WHERE value = ?1)').bind(me.uid),
     env.DB.prepare('DELETE FROM pbatches WHERE uid = ?1').bind(me.uid),
     env.DB.prepare('DELETE FROM usets WHERE uid = ?1').bind(me.uid),
     env.DB.prepare('DELETE FROM tops WHERE uid = ?1').bind(me.uid),
@@ -648,6 +658,7 @@ const ownerUid = env => Number(env && env.OWNER_UID) || OWNER_UID;
 const isOwner = (env, me) => !!me && Number(me.uid) === ownerUid(env);
 const PREMIUM_DEFAULTS = { trialDays: 14, daysPerXanax: 14 }; // 1 Xanax = 2 weeks
 const XANAX = 206; // Torn's item id
+const PAY_MESSAGE = /gilded\s*compass/i; // a Xanax counts only when sent with this in its message
 async function premiumSettings(env) {
   let s = {}; try { s = JSON.parse(firstV(await metaGet(env, 'premium').run()) || '{}'); } catch (e) { /* defaults */ }
   return Object.assign({}, PREMIUM_DEFAULTS, s);
@@ -733,12 +744,14 @@ async function admin(req, env, url, p, m, me) {
     return json(v);
   }
   // The owner's userscript (0.5.17+) sends the "Item receive" log entries it read since premium launched: {entries: [{id, ts,
-  // sender, anonymous, items: [[item, qty]]}], error}. Each log entry counts once. Xanax from a known sender: daysPerXanax per
-  // Xanax onto their premium (on top of any they have). Anonymous: listed for the owner to give by hand. Other items: ignored.
+  // sender, anonymous, items: [[item, qty]], message}], error}. Each log entry counts once. Only Xanax sent with "Gilded
+  // Compass" in the message count (the owner gets Xanax for other things too); the message itself is not kept. From a known
+  // sender: daysPerXanax per Xanax onto their premium (on top of any they have). Anonymous: listed for the owner to give by
+  // hand. Other items, and Xanax without the message: ignored (counted in the read's `ignored`, so a wrong guess shows up).
   if (p === '/api/admin/payments' && m === 'POST') {
     let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
     const launch = Number(firstV(await metaGet(env, 'premium_launch').run())) || 0, ps = await premiumSettings(env);
-    const read = { at: t, error: body && body.error ? String(body.error).slice(0, 200) : null, seen: 0 };
+    const read = { at: t, error: body && body.error ? String(body.error).slice(0, 200) : null, seen: 0, ignored: 0 };
     const out = { credited: 0, attention: 0, skipped: 0 };
     const entries = (Array.isArray(body && body.entries) ? body.entries : []).slice(0, 200);
     const ids = entries.map(e => String(e && e.id || '')).filter(id => /^[A-Za-z0-9_-]{1,128}$/.test(id));
@@ -750,6 +763,7 @@ async function admin(req, env, url, p, m, me) {
       read.seen++;
       const qty = (Array.isArray(e.items) ? e.items : []).reduce((n, it) => n + (Array.isArray(it) && Number(it[0]) === XANAX && Number(it[1]) > 0 ? Math.trunc(Number(it[1])) : 0), 0);
       if (!qty) { out.skipped++; continue; } // not a Xanax
+      if (!PAY_MESSAGE.test(String(e.message || ''))) { out.skipped++; read.ignored += qty; continue; } // not for Gilded Compass
       known.add(id);
       const sender = Number(e.sender);
       if (e.anonymous || !(sender > 0)) {
@@ -787,7 +801,7 @@ async function admin(req, env, url, p, m, me) {
       return json({ ok: true });
     }
     const to = Number(body.uid);
-    if (body.action === 'credit' && (pay.status === 'attention' || pay.status === 'undone') && to > 0) {
+    if (body.action === 'credit' && (pay.status === 'attention' || pay.status === 'undone') && to > 0) { // (not one whose player deleted their data)
       const days = pay.qty * (await premiumSettings(env)).daysPerXanax;
       await env.DB.batch([
         env.DB.prepare("UPDATE payments SET status = 'credited', uid = ?2, days = ?3 WHERE log_id = ?1").bind(pay.log_id, to, days),
