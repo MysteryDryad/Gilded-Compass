@@ -99,7 +99,7 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   itemIds)`). Picked items show as chips under the search box (always in view on phones) and in Filters. While typing, the
   list also matches sellers by the name of an item you bought from them. No Torn calls, no database. Not part of a bazaar
   run (there is none yet).
-- **▶ Bazaar runs (premium, userscript 0.5.18; shipped 2026-12-08 for the owner to test on Torn, no server change)**: going
+- **▶ Bazaar runs (premium, userscript 0.5.18, closed-while-you-look skipping 0.5.19; shipped 2026-12-08 for the owner to test on Torn, no server change)**: going
   through sellers one after another. Pushed on the owner's say-so ("I'll do all the testing") after the automated test below,
   before any try on the real Torn, so the first real runs are the real test.
   - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with "Run
@@ -115,18 +115,22 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
     `SHARED`, so PDA's pages and the site see it). A bar at the bottom left of every Torn page shows "🧭 n/N", a gold
     **Next ▸ name** link and ✕ (tap twice to end). A bazaar page of a seller in the run marks it visited (`seen`) and moves
     `pos` there. Next goes to the first seller after `pos` (going round to any skipped earlier) not visited in this run and
-    not known to be closed or gone: the bar's own check of the last 3 minutes (`chk`), or the page's "closed" of the last 10
-    minutes. While you look at a bazaar it checks the next sellers with your key, one Torn call each (`tornOther`, the usual
-    limiter), until one is open, at most 12 in a row (`RUN_LOOK`); open/closed answers go to the site like other checks. A
-    private bazaar (error 7) is a stop (only a visit can tell). **One tap = one page load: Next is a plain link and nothing
-    navigates by itself.** A run ends after 12 hours unused (`RUN_IDLE`), when premium ends (`until`), or with ✕ / End run.
+    not known to be closed or gone: the bar's own check (`chk`: "open" believed for 1 minute, `RUN_OPEN_FOR`, the rest for 3),
+    or the page's "closed" of the last 10 minutes. While you look at a bazaar it checks the next sellers with your key, one
+    Torn call each (`tornOther`, the usual limiter), until one is open, at most 12 in a row (`RUN_LOOK`); open/closed answers
+    go to the site like other checks. A private bazaar (error 7) is a stop (only a visit can tell).
+    **Closed during the run = skipped**: every 30 s while the run is in use (a seller of it visited in the last 15 minutes, Torn
+    on screen) `runTick` looks again at the seller Next points to once its "open" is over a minute old; and tapping Next
+    (`runGo`) checks it once more first if that look is over 30 s old (`RUN_TAP_FRESH`), then goes to it, or, if it closed, to
+    the next open one found (waits at most 10 s for Torn, then goes with what is known). **One tap = one page load: only a tap
+    on Next navigates, never a timer.** A run ends after 12 hours unused (`RUN_IDLE`), when premium ends (`until`), or with ✕ / End run.
   - **Back on the site**: `gc:runget` (on opening, when the tab comes back, when the box opens) asks the userscript how the
     run stands (`data-gc-run`, answered with `gc:run`); ▶ Run shows "n/N", the box shows "Run in progress … Carry on ▸ /
     End run", and sellers visited in the run count as visited (glow) on this device.
   - Not done yet / ideas: the bar's place is fixed (bottom left; it may cover something of Torn's on some screens); no
     "back" in the bar (the browser's back works); runs aren't synced between devices.
-  - Tested locally (`runs.js`, 24 checks): start, first stop, the bar's Next skips closed sellers with one check each,
-    Next = one page load, visited marks back on the site, End from the bar, saved runs (save, start, keep, delete),
+  - Tested locally (`runs.js`, 26 checks): start, first stop, the bar's Next skips closed sellers with one check each,
+    Next = one page load, a seller that closes while you look is skipped when you tap Next, visited marks back on the site, End from the bar, saved runs (save, start, keep, delete),
     non-premium box, nothing blocked by the CSP.
 - **Content-Security-Policy (on since 2026-12-08; report-only 2026-12-02 to 12-08, no reports in that time)**: `public/_headers`
   sends `Content-Security-Policy`:

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.18
+// @version      0.5.19
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
 // @antifeature  payment Premium (3 months of history, and bazaar runs) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
@@ -29,8 +29,9 @@
  *   Drag it anywhere (phone and computer); where you leave it is remembered. It steps aside while a Torn pop-up (chat, menu) covers it.
  * - On the Gilded Compass page, "Check now" asks this script to read your log for new purchases first (no button there).
  * - Bazaar runs (premium): start one on the Gilded Compass page (▶ Run). On Torn a small bar then shows a Next ▸ link to the
- *   next seller in the run whose bazaar is open (a plain link: one tap = one page load; it never moves by itself). While you
- *   look at a bazaar it checks the next few sellers with your key to find that open one. ✕ on the bar (tapped twice) ends it.
+ *   next seller in the run whose bazaar is open (one tap = one page load; it never moves by itself). While you look at a
+ *   bazaar it checks the next few sellers with your key to find that open one, looks again about every minute, and once more
+ *   when you tap Next if the last look is over 30 seconds old (a seller that closed is skipped). ✕ (tapped twice) ends it.
  * - In the background (when you tap 🧭, and every 15 minutes while Torn is open) it reads YOUR new "Bazaar buy"
  *   log entries (bazaar purchases only) and sends them to the site, where only you can see them.
  * - It checks whether the bazaars of sellers you bought from are open (and their names), with YOUR key, only from your Gilded
@@ -57,7 +58,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.18'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.19'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -917,9 +918,11 @@
     try { const v = await n.get(NS + 'run', null); cache.run = v == null || v === '' ? null : typeof v === 'string' ? JSON.parse(v) : v; } catch (e) { /* keep what's here */ }
   }
   // What a seller is for the run: 'open', 'closed', 'gone' (no bazaar, no such player), 'private', or '' (not known lately).
+  // "Open" is believed for a minute (bazaars close: the bar looks again), the rest for 3 minutes.
+  const RUN_OPEN_FOR = 60000, RUN_TAP_FRESH = 30000;
   function runState(r, id) {
     const c = r.chk[id], k = r.known[id], now = Date.now();
-    if (c && now - c[1] < 3 * 60000) return c[0] === 1 ? 'open' : c[0] === 0 ? 'closed' : c[0] === 2 ? 'private' : 'gone';
+    if (c && now - c[1] < (c[0] === 1 ? RUN_OPEN_FOR : 3 * 60000)) return c[0] === 1 ? 'open' : c[0] === 0 ? 'closed' : c[0] === 2 ? 'private' : 'gone';
     if (k && !k[0] && now - k[1] < 10 * 60000) return 'closed'; // the page saw it closed in the last 10 minutes
     return '';
   }
@@ -940,9 +943,14 @@
     const id = Number(new URLSearchParams(location.search).get('userId'));
     return Number.isInteger(id) && id > 0 ? id : 0;
   }
-  // Checks the next sellers (in run order) until one is open: the Next link then goes there.
-  let runLooking = false;
-  async function runLookAhead() {
+  // Checks the next sellers (in run order) until one is open: the Next link then goes there. (One at a time: a second ask waits
+  // for the one in progress.)
+  let runLooking = false, runLookP = null;
+  function runLookAhead() {
+    if (!runLookP) runLookP = runLookOnce().finally(() => { runLookP = null; });
+    return runLookP;
+  }
+  async function runLookOnce() {
     if (runLooking || !cfg.ready() || state.needsSetup) return;
     runLooking = true; renderRunBar(true);
     const got = [], names = [];
@@ -994,7 +1002,36 @@
     bar.innerHTML = `<span class="gc-r-t" title="${esc(r.title)}: ${left} still to go">🧭 <b>${Math.max(0, r.pos + 1)}</b>/${r.ids.length}</span>${next}`
       + `<button class="gc-r-x${runArm > Date.now() ? ' gc-r-arm' : ''}" type="button" data-gcrun="end" title="End this run" aria-label="End this run">${runArm > Date.now() ? 'End?' : '✕'}</button>`;
   }
+  // Next ▸ tapped: if the seller it points to was last seen open more than 30 seconds ago, it is checked once more first; if it
+  // closed meanwhile, the next open one is looked for (as above) and that is where the tap goes. Still one tap = one page load.
+  let runGoing = false;
+  async function runGo(a) {
+    if (runGoing) return;
+    runGoing = true;
+    try {
+      let r = getRun(); if (!r) return;
+      const nx = runNext(r, r.pos); if (!nx) { renderRunBar(true); return; }
+      const c = r.chk[nx.id], age = c ? Date.now() - c[1] : Infinity;
+      if (!(c && (c[0] === 1 ? age < RUN_TAP_FRESH : age < 3 * 60000))) {
+        if (c) { delete r.chk[nx.id]; putRun(r); } // look again
+        const i = a.querySelector('i') || a.appendChild(document.createElement('i')); i.className = ''; i.textContent = 'checking…';
+        await Promise.race([runLookAhead(), sleep(10000)]); // (Torn slow: go with what is known after 10 s)
+      }
+      r = getRun(); const go = r && runNext(r, r.pos);
+      if (go) location.href = runUrl(go.id); else renderRunBar(true);
+    } finally { runGoing = false; }
+  }
+  // Every 30 s while a run is being used (a seller of it visited in the last 15 minutes) and Torn is on screen: the seller Next
+  // points to is checked again once "open" is over a minute old, so one that closed while you looked is skipped.
+  function runTick() {
+    if (document.hidden || runLooking || runGoing) return;
+    const r = getRun(); if (!r || Date.now() - r.last > 15 * 60000) return;
+    const nx = runNext(r, r.pos);
+    if (nx && !nx.state) runLookAhead(); else renderRunBar();
+  }
   function onRunBar(ev) {
+    const nxt = ev.target.closest('a.gc-r-next');
+    if (nxt && !nxt.classList.contains('gc-r-done') && ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) { ev.preventDefault(); runGo(nxt); return; }
     const b = ev.target.closest('[data-gcrun]'); if (!b) return;
     ev.preventDefault();
     if (runArm > Date.now()) { runArm = 0; sset('run', null); renderRunBar(true); return; }
@@ -1345,6 +1382,7 @@
     if (location.origin === cfg.site()) { initSite(); return; }
     mount();
     runOnLoad();
+    setInterval(runTick, 30000); // a bazaar run: the seller Next points to is looked at again while you use the run
     setInterval(mount, 3000); // Torn sometimes rebuilds the page
     setInterval(stepAside, 400);
     window.addEventListener('scroll', stepAside, { passive: true });
@@ -1363,7 +1401,7 @@
         sendToSite, siteMe, signIn, token, debugSample, initSite, init, mount, attachPointer, placeBtn, stepAside, setBtn,
         checkBazaars, paced, nextToCheck, mySellers, postChecks, itemsIfDue, parseBazaar, parseName, recoverKey, recheckKey,
         checkKey, keyMissing, setMissing, missingText, showKeyErr, checkAll, runAll, recentChecks, takeLock, reportSynced,
-        cleanRun, getRun, runState, runNext, runHere, runLookAhead, renderRunBar, onRunBar, runOnLoad, freshRun } };
+        cleanRun, getRun, runState, runNext, runHere, runLookAhead, renderRunBar, onRunBar, runOnLoad, freshRun, runGo, runTick } };
   }
   if (typeof document !== 'undefined' && !globalThis.__GC_TEST) init();
 })();
