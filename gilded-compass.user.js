@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.17
+// @version      0.5.18
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
-// @antifeature  payment Premium (3 months of history; bazaar runs, coming soon) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
+// @antifeature  payment Premium (3 months of history, and bazaar runs) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
 // @homepageURL  https://github.com/MysteryDryad/Gilded-Compass
 // @supportURL   https://github.com/MysteryDryad/Gilded-Compass/issues
 // @match        https://www.torn.com/*
@@ -28,6 +28,9 @@
  *   Everything else (how far back to look, debug sample, delete data) is under ⚙ on the Gilded Compass page.
  *   Drag it anywhere (phone and computer); where you leave it is remembered. It steps aside while a Torn pop-up (chat, menu) covers it.
  * - On the Gilded Compass page, "Check now" asks this script to read your log for new purchases first (no button there).
+ * - Bazaar runs (premium): start one on the Gilded Compass page (▶ Run). On Torn a small bar then shows a Next ▸ link to the
+ *   next seller in the run whose bazaar is open (a plain link: one tap = one page load; it never moves by itself). While you
+ *   look at a bazaar it checks the next few sellers with your key to find that open one. ✕ on the bar (tapped twice) ends it.
  * - In the background (when you tap 🧭, and every 15 minutes while Torn is open) it reads YOUR new "Bazaar buy"
  *   log entries (bazaar purchases only) and sends them to the site, where only you can see them.
  * - It checks whether the bazaars of sellers you bought from are open (and their names), with YOUR key, only from your Gilded
@@ -44,7 +47,7 @@
  *   you are (the site does not store it). A sign-in lasts 180 days, or until you sign out or delete your data. In Torn PDA
  *   it can use PDA's key.
  * - Premium (free 2-week trial for everyone, then a Xanax sent to the site owner in Torn with the message "Gilded Compass"):
- *   3 months of history instead of 60 days, and bazaar runs (coming soon; runs are premium only). On the site owner's own
+ *   3 months of history instead of 60 days, and bazaar runs (premium only). On the site owner's own
  *   account only, this script also reads the owner's "Item receive" log to see who sent one.
  */
 (function () {
@@ -54,7 +57,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.17'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.18'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -63,7 +66,7 @@
 
   // Torn PDA keeps each website's storage apart, but its PDA_storage is shared by every page this script runs on
   // (as in Arbitrage). The few things the Gilded Compass page also needs are kept there too.
-  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock', 'payfrom'];
+  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock', 'payfrom', 'run'];
   const pda = () => (typeof PDA_storage !== 'undefined' && PDA_storage && typeof PDA_storage.get === 'function' ? PDA_storage : null);
   const cache = {};
   async function loadShared() {
@@ -878,7 +881,148 @@
   }
 
   /* ===================== UI: the 🧭 button and a one-time setup card ===================== */
+  /* ===================== bazaar runs (premium) ===================== */
+  // The Gilded Compass page starts a run (its ▶ Run box): the sellers to go through, in order. On Torn a bar then shows where
+  // you are in the run and a Next ▸ link to the next seller whose bazaar is open. It is a plain link: one tap = one page load,
+  // and nothing ever moves by itself. While you look at a bazaar, the bar checks the next sellers with your key (one Torn call
+  // each, within the usual limits, at most 12 in a row) until it finds an open one; a seller the page saw closed in the last 10
+  // minutes is skipped without a call. Open/closed answers go to the site like any other check. The run is kept in this script's
+  // shared storage (so Torn PDA's pages and the site page see it) and ends by itself after 12 hours unused, or when premium ends.
+  const RUN_IDLE = 12 * 3600000, RUN_MAX = 300, RUN_LOOK = 12;
+  const runUrl = id => 'https://www.torn.com/bazaar.php?userId=' + id + '#/';
+  function cleanRun(r) {
+    if (!r || typeof r !== 'object' || !Array.isArray(r.ids)) return null;
+    const ids = [...new Set(r.ids.map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, RUN_MAX);
+    if (!ids.length) return null;
+    const obj = (o, f) => { const out = {}; if (o && typeof o === 'object') for (const id of ids) if (o[id] != null) { const v = f(o[id]); if (v != null) out[id] = v; } return out; };
+    return { v: 1, key: String(r.key || Date.now().toString(36)).slice(0, 40), title: String(r.title || 'Bazaar run').slice(0, 80), ids,
+      names: obj(r.names, v => (typeof v === 'string' && v ? v.slice(0, 40) : null)),
+      known: obj(r.known, v => (Array.isArray(v) && Number(v[1]) > 0 ? [v[0] ? 1 : 0, Number(v[1])] : null)), // [open, when (ms)] as the page saw it
+      seen: obj(r.seen, v => (Number(v) > 0 ? Number(v) : null)), // visited during this run (ms)
+      chk: obj(r.chk, v => (Array.isArray(v) && [1, 0, -1, 2].includes(v[0]) ? [v[0], Number(v[1]) || 0] : null)), // the bar's checks: [1 open, 0 closed, -1 none, 2 private; when]
+      pos: Math.max(-1, Math.min(ids.length - 1, Number.isInteger(r.pos) ? r.pos : -1)), // where you are (-1: not at any of them yet)
+      at: Number(r.at) || Date.now(), last: Number(r.last) || Date.now(), until: Number(r.until) || 0 };
+  }
+  const runLive = r => Date.now() - r.last < RUN_IDLE && (!r.until || r.until * 1000 > Date.now());
+  function getRun() {
+    const r = cleanRun(sget('run', null));
+    if (!r && sget('run', null)) sset('run', null);
+    if (r && !runLive(r)) { sset('run', null); return null; }
+    return r;
+  }
+  const putRun = r => sset('run', r);
+  // In Torn PDA the shared copy may have changed on another page since this one loaded: read it again.
+  async function freshRun() {
+    const n = pda(); if (!n) return;
+    try { const v = await n.get(NS + 'run', null); cache.run = v == null || v === '' ? null : typeof v === 'string' ? JSON.parse(v) : v; } catch (e) { /* keep what's here */ }
+  }
+  // What a seller is for the run: 'open', 'closed', 'gone' (no bazaar, no such player), 'private', or '' (not known lately).
+  function runState(r, id) {
+    const c = r.chk[id], k = r.known[id], now = Date.now();
+    if (c && now - c[1] < 3 * 60000) return c[0] === 1 ? 'open' : c[0] === 0 ? 'closed' : c[0] === 2 ? 'private' : 'gone';
+    if (k && !k[0] && now - k[1] < 10 * 60000) return 'closed'; // the page saw it closed in the last 10 minutes
+    return '';
+  }
+  // The next seller after position `from` that isn't visited in this run and isn't known to be closed (or gone). After the last
+  // one it goes round to any skipped earlier (the run may have started at the first seller known to be open).
+  function runNext(r, from) {
+    const n = r.ids.length;
+    for (let k = 1; k <= n; k++) {
+      const i = (from + k + n) % n, id = r.ids[i]; if (r.seen[id]) continue;
+      const s = runState(r, id); if (s === 'closed' || s === 'gone') continue;
+      return { i, id, state: s };
+    }
+    return null;
+  }
+  // The seller whose bazaar this Torn page shows (bazaar.php?userId=…), or 0.
+  function runHere() {
+    if (!/\/bazaar\.php$/i.test(location.pathname)) return 0;
+    const id = Number(new URLSearchParams(location.search).get('userId'));
+    return Number.isInteger(id) && id > 0 ? id : 0;
+  }
+  // Checks the next sellers (in run order) until one is open: the Next link then goes there.
+  let runLooking = false;
+  async function runLookAhead() {
+    if (runLooking || !cfg.ready() || state.needsSetup) return;
+    runLooking = true; renderRunBar(true);
+    const got = [], names = [];
+    try {
+      for (let n = 0; n < RUN_LOOK; n++) {
+        const r = getRun(); if (!r) break;
+        const nx = runNext(r, r.pos);
+        if (!nx || nx.state) break; // open (or private: only a visit can tell), or nobody left
+        let s;
+        try {
+          const j = await tornOther(nx.id, 'basic,bazaar', parseBazaar), b = parseBazaar(j), nm = parseName(j);
+          if (!b) break; // an answer this script can't read: the Next link goes there anyway
+          s = !b.has_bazaar ? -1 : b.is_open ? 1 : 0;
+          if (b.has_bazaar) got.push([nx.id, b.is_open, 1, 0]);
+          if (nm) { names.push([nx.id, nm, 0]); r.names[nx.id] = nm.slice(0, 40); }
+        } catch (e) {
+          if (e.code === 6) s = -1; else if (e.code === 7) s = 2;
+          else break; // Torn is busy or the key can't: the Next link goes to this one, unchecked
+        }
+        const now = getRun(); if (!now || now.key !== r.key) break; // the run ended or changed meanwhile
+        now.chk[nx.id] = [s, Date.now()]; if (r.names[nx.id]) now.names[nx.id] = r.names[nx.id];
+        putRun(now); renderRunBar(true);
+      }
+    } catch (e) { /* the bar still works without */ }
+    runLooking = false;
+    renderRunBar(true);
+    if ((got.length || names.length) && cfg.ready()) postChecks({ results: got, names, p: 2 }).catch(() => { /* fine */ });
+  }
+  let runSig = '', runArm = 0;
+  function renderRunBar(force) {
+    if (onSitePage() || !document.body) return;
+    const r = getRun();
+    let bar = document.getElementById('gc-run');
+    if (!r) { if (bar) bar.remove(); runSig = ''; return; }
+    const nx = runNext(r, r.pos);
+    const sig = [r.key, r.pos, Object.keys(r.seen).length, Object.keys(r.chk).length, nx ? nx.id + nx.state : '-', runLooking, runArm > Date.now()].join('|');
+    if (bar && !force && sig === runSig) return;
+    runSig = sig;
+    if (!bar) {
+      bar = document.createElement('div'); bar.id = 'gc-run'; bar.setAttribute('role', 'navigation'); bar.setAttribute('aria-label', 'Gilded Compass bazaar run');
+      bar.addEventListener('click', onRunBar);
+      document.body.appendChild(bar);
+    }
+    const name = id => esc(r.names[id] || 'Player ' + id);
+    const left = r.ids.filter(id => !r.seen[id]).length;
+    const next = nx
+      ? `<a class="gc-r-next" href="${runUrl(nx.id)}" title="Go to ${name(nx.id)}'s bazaar">Next ▸ <span class="gc-r-nm">${name(nx.id)}</span>${nx.state === 'open' ? '<i class="gc-r-open">open</i>' : runLooking ? '<i>checking…</i>' : ''}</a>`
+      : `<a class="gc-r-next gc-r-done" href="${esc(siteUrl())}" target="_blank" rel="noopener">Run done ✓ <span class="gc-r-nm">my list</span></a>`;
+    bar.innerHTML = `<span class="gc-r-t" title="${esc(r.title)}: ${left} still to go">🧭 <b>${Math.max(0, r.pos + 1)}</b>/${r.ids.length}</span>${next}`
+      + `<button class="gc-r-x${runArm > Date.now() ? ' gc-r-arm' : ''}" type="button" data-gcrun="end" title="End this run" aria-label="End this run">${runArm > Date.now() ? 'End?' : '✕'}</button>`;
+  }
+  function onRunBar(ev) {
+    const b = ev.target.closest('[data-gcrun]'); if (!b) return;
+    ev.preventDefault();
+    if (runArm > Date.now()) { runArm = 0; sset('run', null); renderRunBar(true); return; }
+    runArm = Date.now() + 4000; renderRunBar(true); // a second tap ends it
+    setTimeout(() => renderRunBar(true), 4100);
+  }
+  // On each Torn page load: a seller of the run whose bazaar this is counts as visited, and the run carries on from there.
+  function runOnLoad() {
+    const r = getRun(); if (!r) return;
+    const id = runHere(), i = id ? r.ids.indexOf(id) : -1;
+    if (i >= 0) { r.pos = i; r.seen[id] = Date.now(); r.last = Date.now(); putRun(r); }
+    renderRunBar(true);
+    runLookAhead();
+  }
+
   const CSS = `
+  #gc-run{position:fixed;z-index:2147483644;left:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 16px);box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:5px 6px 5px 10px;
+    background:#0b1020;color:#ece6d6;border:1px solid #8a7330;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.45);font:13px/1.2 system-ui,-apple-system,Segoe UI,Arial,sans-serif}
+  #gc-run *{box-sizing:border-box}
+  #gc-run .gc-r-t{white-space:nowrap;color:#9aa3b5}
+  #gc-run .gc-r-t b{color:#d4af37}
+  #gc-run .gc-r-next{display:flex;align-items:center;gap:5px;min-width:0;padding:7px 11px;border-radius:9px;background:#d4af37;color:#1a1405;font-weight:700;text-decoration:none;white-space:nowrap}
+  #gc-run .gc-r-nm{overflow:hidden;text-overflow:ellipsis;max-width:42vw}
+  #gc-run .gc-r-next i{font-style:normal;font-weight:600;font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(26,20,5,.15)}
+  #gc-run .gc-r-next i.gc-r-open{background:#1f7a4a;color:#fff}
+  #gc-run .gc-r-done{background:#111a2e;color:#d4af37;border:1px solid #8a7330}
+  #gc-run .gc-r-x{font:inherit;cursor:pointer;border-radius:9px;border:1px solid #26324f;background:#111a2e;color:#ece6d6;padding:6px 9px}
+  #gc-run .gc-r-x.gc-r-arm{border-color:#e0605a;color:#ff8a65}
   #gc-btn{position:absolute;z-index:2147483645;cursor:pointer;font:700 15px/1 Arial;padding:4px 7px;border-radius:8px;border:1px solid #8a7330;background:#111a2e;color:#d4af37;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   #gc-btn.drag{cursor:grabbing;opacity:.85;box-shadow:0 0 0 3px rgba(212,175,55,.35)}
   #gc-btn.aside{visibility:hidden;pointer-events:none}
@@ -919,7 +1063,7 @@
       ${me ? `<p class="gc-note">Signed in as <b style="color:#ece6d6">${esc(me.name || '')}</b> [${esc(me.uid)}]</p>` : usingPda
         ? '<ol class="gc-steps"><li>Tap <b>Save and sign in</b> (it uses Torn PDA\'s key).</li><li>Tap 🧭 again to open your list.</li></ol>'
         : '<ol class="gc-steps"><li>Tap <b>Create the key for me</b>: Torn opens with the right boxes ticked. Create the key and copy it.</li><li>Paste it in the box below and tap <b>Save and sign in</b>.</li><li>Tap 🧭 again to open your list.</li></ol>'}
-      ${me ? '' : '<p class="gc-note gc-prem">⭐ New here? <b>Premium is free for your first 2 weeks</b>: 3 months of purchase history, and bazaar runs when they arrive.</p>'}
+      ${me ? '' : '<p class="gc-note gc-prem">⭐ New here? <b>Premium is free for your first 2 weeks</b>: 3 months of purchase history, and bazaar runs.</p>'}
       <label>Torn API key (make it with "Create the key for me")<input id="gc-key" type="password" autocomplete="off" placeholder="${usingPda ? 'using Torn PDA\'s key' : sget('apikey', '') ? 'saved (leave empty to keep)' : 'paste the new key'}"></label>
       <a class="gc-a" href="${KEYURL}" target="_blank" rel="noopener">Create the key for me ↗</a>
       ${IN_PDA && !usingPda ? '<button data-act="usepda">Use Torn PDA\'s key</button>' : ''}
@@ -1107,6 +1251,7 @@
       window.addEventListener('resize', () => placeBtn(b, sget(posKey(), null) || defaultPos()));
       setBtn(state.lastError ? 'err' : 'ok', state.lastError || '');
     }
+    renderRunBar(); // a bazaar run's bar (Torn sometimes rebuilds the page; a run ended on another page goes)
   }
   // On the Gilded Compass page: no button. "Check now" there asks this script to read your log first.
   function initSite() {
@@ -1175,6 +1320,18 @@
     });
     document.addEventListener('gc:debug', () => { de.setAttribute('data-gc-debug', hideKey(JSON.stringify(debugSample()))); });
     document.addEventListener('gc:resetpos', () => { sset('btnpos', null); sset('btnpos_phone', null); de.setAttribute('data-gc-resetpos', String(Date.now())); });
+    // bazaar runs (premium): the page starts and ends a run, and asks how far it got (to mark the sellers you visited)
+    const runInfo = r => (r ? { key: r.key, title: r.title, n: r.ids.length, pos: r.pos, seen: r.seen, at: r.at, last: r.last, next: (runNext(r, r.pos) || {}).id || 0 } : null);
+    const tellRun = () => { de.setAttribute('data-gc-run', JSON.stringify(runInfo(getRun()))); document.dispatchEvent(new Event('gc:run')); };
+    document.addEventListener('gc:runstart', () => {
+      let r = null;
+      try { const a = JSON.parse(de.getAttribute('data-gc-runstart') || 'null'); if (a && typeof a === 'object') r = cleanRun(Object.assign(a, { pos: -1, seen: {}, chk: {}, at: Date.now(), last: Date.now() })); } catch (e) { /* none */ }
+      if (r) sset('run', r);
+      tellRun();
+    });
+    document.addEventListener('gc:runend', () => { sset('run', null); tellRun(); });
+    document.addEventListener('gc:runget', async () => { await freshRun(); tellRun(); });
+    tellRun();
     document.addEventListener('gc:sync', async () => {
       const res = await run('tap');
       de.setAttribute('data-gc-sync-result', JSON.stringify(res || {}));
@@ -1187,6 +1344,7 @@
     state = loadState(); mergeShared();
     if (location.origin === cfg.site()) { initSite(); return; }
     mount();
+    runOnLoad();
     setInterval(mount, 3000); // Torn sometimes rebuilds the page
     setInterval(stepAside, 400);
     window.addEventListener('scroll', stepAside, { passive: true });
@@ -1204,7 +1362,8 @@
       wired: { tap, openSite, siteUrl, showOpenLink, openSetup, renderSetup, onSetup, setMsg, setStatus, statusText, run, readRange,
         sendToSite, siteMe, signIn, token, debugSample, initSite, init, mount, attachPointer, placeBtn, stepAside, setBtn,
         checkBazaars, paced, nextToCheck, mySellers, postChecks, itemsIfDue, parseBazaar, parseName, recoverKey, recheckKey,
-        checkKey, keyMissing, setMissing, missingText, showKeyErr, checkAll, runAll, recentChecks, takeLock, reportSynced } };
+        checkKey, keyMissing, setMissing, missingText, showKeyErr, checkAll, runAll, recentChecks, takeLock, reportSynced,
+        cleanRun, getRun, runState, runNext, runHere, runLookAhead, renderRunBar, onRunBar, runOnLoad, freshRun } };
   }
   if (typeof document !== 'undefined' && !globalThis.__GC_TEST) init();
 })();

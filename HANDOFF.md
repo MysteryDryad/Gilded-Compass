@@ -43,10 +43,9 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   the `premium` table since v15), Xanax payments (below), the busiest players today (the daily counters against `DAY_CAP`),
   premium settings (`meta` `premium` = {trialDays, daysPerXanax}, both 14 by default) and the owner's changes (`admin_log`,
   kept a year). A player who hasn't signed in yet can be given premium; it waits for them (their trial goes on top).
-- **⭐ Premium (schema v15, userscript 0.5.17)**: 3 months of purchase history instead of 60 days, and **bazaar runs (not built
-  yet; runs are premium only, not free)**: going through your sellers one after another, a bar on Torn that takes you to the
-  next open bazaar with one tap, runs of the whole list or of what the filters show, saved runs. Settings › Premium lists both
-  (runs marked "coming soon") and what stays free (the list, open/closed checks, filters, item search, pins and notes).
+- **⭐ Premium (schema v15, userscript 0.5.17)**: 3 months of purchase history instead of 60 days, and **bazaar runs
+  (userscript 0.5.18, see below; premium only, not free)**. Settings › Premium lists both and what stays free (the list,
+  open/closed checks, filters, item search, pins and notes).
   - **Free 2-week trial, once per Torn account**: everyone already on the site got it when v15 went live (migration 15, on top
     of any premium they had); everyone else gets it at their first sign-in (`login`). `premium.trial_at` = when; it is never
     given twice.
@@ -100,6 +99,35 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   itemIds)`). Picked items show as chips under the search box (always in view on phones) and in Filters. While typing, the
   list also matches sellers by the name of an item you bought from them. No Torn calls, no database. Not part of a bazaar
   run (there is none yet).
+- **▶ Bazaar runs (premium, userscript 0.5.18; shipped 2026-12-08 for the owner to test on Torn, no server change)**: going
+  through sellers one after another. Pushed on the owner's say-so ("I'll do all the testing") after the automated test below,
+  before any try on the real Torn, so the first real runs are the real test.
+  - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with "Run
+    your list" (or "Run what's shown" plus "Run your whole list" while filters or a search are on), and saved runs. A run is
+    the cards in the order listed (pinned first, then the sort), up to 300 (`RUN_MAX`). The start button is a plain link
+    (target _blank) to the first seller known to be open (else the first not known to be closed); its click hands the run to
+    the userscript (`gc:runstart` with `data-gc-runstart`: ids, names, what the page knew `known: {id: [open, ms]}`, `until`
+    = premium end). Saved runs keep the filters (`{name, f: {chips, items, baz, visit, sort, q}}`, 12 at most) in this
+    device's localStorage (`gc_runs`), nothing on the server; starting one works out what those filters show at that moment
+    (`listFor`, without changing the screen). Without premium the box only explains runs and links to Settings › Premium;
+    with an older userscript it asks to update. Premium is checked on the page only (runs need no server).
+  - **On Torn** (userscript, `runOnLoad`/`renderRunBar`/`runLookAhead`): the run is kept in the shared storage (`run`, in
+    `SHARED`, so PDA's pages and the site see it). A bar at the bottom left of every Torn page shows "🧭 n/N", a gold
+    **Next ▸ name** link and ✕ (tap twice to end). A bazaar page of a seller in the run marks it visited (`seen`) and moves
+    `pos` there. Next goes to the first seller after `pos` (going round to any skipped earlier) not visited in this run and
+    not known to be closed or gone: the bar's own check of the last 3 minutes (`chk`), or the page's "closed" of the last 10
+    minutes. While you look at a bazaar it checks the next sellers with your key, one Torn call each (`tornOther`, the usual
+    limiter), until one is open, at most 12 in a row (`RUN_LOOK`); open/closed answers go to the site like other checks. A
+    private bazaar (error 7) is a stop (only a visit can tell). **One tap = one page load: Next is a plain link and nothing
+    navigates by itself.** A run ends after 12 hours unused (`RUN_IDLE`), when premium ends (`until`), or with ✕ / End run.
+  - **Back on the site**: `gc:runget` (on opening, when the tab comes back, when the box opens) asks the userscript how the
+    run stands (`data-gc-run`, answered with `gc:run`); ▶ Run shows "n/N", the box shows "Run in progress … Carry on ▸ /
+    End run", and sellers visited in the run count as visited (glow) on this device.
+  - Not done yet / ideas: the bar's place is fixed (bottom left; it may cover something of Torn's on some screens); no
+    "back" in the bar (the browser's back works); runs aren't synced between devices.
+  - Tested locally (`runs.js`, 24 checks): start, first stop, the bar's Next skips closed sellers with one check each,
+    Next = one page load, visited marks back on the site, End from the bar, saved runs (save, start, keep, delete),
+    non-premium box, nothing blocked by the CSP.
 - **Content-Security-Policy (on since 2026-12-08; report-only 2026-12-02 to 12-08, no reports in that time)**: `public/_headers`
   sends `Content-Security-Policy`:
   scripts only from this site (`'self'`, so no inline `<script>`, no `onclick=`, no `eval`), styles from this site, inline

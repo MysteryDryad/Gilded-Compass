@@ -199,6 +199,7 @@
     $('moreBtn').textContent = `Show ${Math.min(PAGE, list.length - st.shown)} more`;
     $('showing').textContent = list.length ? `${fmt(shown.length)} of ${fmt(list.length)} sellers` : '';
     renderStrip(); renderBearings(); renderChips(); renderItems(); renderFilterCount(); renderStatus();
+    if (runOpen) renderRun(); // (the run box counts what's shown)
     checkShownSoon(); // cards shown for the first time (Show more, filters, search) get checked
   }
   // Why nothing matches: filters combine (Open + Not visited = open and not visited), and a seller not checked yet is neither
@@ -370,7 +371,7 @@
       <p><b>What you get with premium:</b></p>
       <ul class="premlist">
         <li><b>${PREMIUM.days ? Math.round(PREMIUM.days / 30) : 3} months of purchase history</b> instead of ${PREMIUM.freeDays || 60} days. Your 🧭 userscript fills in the older purchases on its next sync.</li>
-        <li><b>Bazaar runs</b> <span class="soon">coming soon</span>: go through your sellers one after another. A bar on Torn takes you to the next open bazaar with one tap; run your whole list or just what your filters show, and save the runs you do often. Runs are premium only.</li>
+        <li><b>Bazaar runs</b> (▶ Run, next to Check now): go through your sellers one after another. A bar on Torn takes you to the next open bazaar with one tap; run your whole list or just what your filters show, and save the runs you do often. Runs are premium only.</li>
       </ul>
       <p><b>Free for everyone:</b> your list of sellers, open/closed checks, filters, item search, pins and notes.</p>
       <p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b> (Items › Xanax › Send, and type Gilded Compass in the message box). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn. <b>A Xanax without that message isn't counted.</b></p>
@@ -380,8 +381,8 @@
     if (!PREMIUM || !ME) return '';
     const left = PREMIUM.until - premNow();
     let key = '', text = '';
-    if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases, and bazaar runs are coming. See ⚙ Settings › Premium.`; }
-    else if (premOn() && left <= 3 * 86400) { key = 'soon:' + PREMIUM.until; text = `⭐ Your ${premTrial() ? 'free trial' : 'premium'} ends in <b>${daysText(premLeft())}</b>. To keep premium (3 months of history, and bazaar runs when they arrive), send 1 Xanax to ${ownerText()} in Torn with the message <b>Gilded Compass</b> (each adds ${daysText(PREMIUM.daysPerXanax || 14)}).`; }
+    if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases, and you can do bazaar runs (▶ Run). See ⚙ Settings › Premium.`; }
+    else if (premOn() && left <= 3 * 86400) { key = 'soon:' + PREMIUM.until; text = `⭐ Your ${premTrial() ? 'free trial' : 'premium'} ends in <b>${daysText(premLeft())}</b>. To keep premium (3 months of history, and bazaar runs), send 1 Xanax to ${ownerText()} in Torn with the message <b>Gilded Compass</b> (each adds ${daysText(PREMIUM.daysPerXanax || 14)}).`; }
     else if (!premOn() && PREMIUM.until && premNow() - PREMIUM.until < 7 * 86400) { key = 'ended:' + PREMIUM.until; text = `⭐ Your premium ended. Your list shows the last 60 days again; older purchases are kept 30 days in case you come back. Send 1 Xanax to ${ownerText()} with the message <b>Gilded Compass</b> to restart it.`; }
     if (!key || ls.get('premDismiss', '') === key || (tourAt >= 0 && key.startsWith('welcome:'))) return '';
     return `<div class="notice prem"><span>${text}</span><button class="btn small" type="button" data-premok="${esc(key)}">OK</button></div>`;
@@ -404,7 +405,7 @@
         <li><b>⚙</b> Settings: your premium, removed sellers, how long the glow lasts, light or dark.</li></ul>`]];
     if (PREMIUM) steps.push([premOn() ? (premTrial() ? `⭐ Premium is on, free for ${daysText(premLeft())}` : `⭐ You have premium: ${daysText(premLeft())} left`) : '⭐ Premium',
       `<ul><li><b>3 months of purchase history</b> instead of ${PREMIUM.freeDays || 60} days. Your 🧭 fills in the older purchases by itself.</li>
-        <li><b>Bazaar runs</b> <span class="soon">coming soon</span>: go through your sellers one after another, with a bar on Torn that takes you to the next open bazaar in one tap. Runs are premium only.</li></ul>
+        <li><b>Bazaar runs</b> (<b>▶ Run</b>, next to Check now): go through your sellers one after another, with a bar on Torn that takes you to the next open bazaar in one tap. Runs are premium only.</li></ul>
       <p>${premOn() && premTrial() ? 'To keep it when the trial ends' : 'To get it or add to it'}: in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b>. Each one adds ${daysText(PREMIUM.daysPerXanax || 14)}. Everything else stays free.</p>`]);
     return steps;
   }
@@ -437,6 +438,126 @@
     const r = $('tour').getBoundingClientRect(); if (r.top < 0) window.scrollBy(0, r.top - 8); // keep the card's top in view
   });
   $('tourBtn').addEventListener('click', () => { $('backBtn').click(); openTour(); window.scrollTo(0, 0); });
+
+  /* ---------- ▶ bazaar runs (premium) ---------- */
+  // Go through sellers one after another on Torn. The page hands the 🧭 userscript (0.5.18+) the sellers, in the order they are
+  // listed (up to 300), and opens the first one known to be open; on Torn the userscript's bar has a Next ▸ link to the next open
+  // one (one tap = one page load). Sellers visited in a run count as visited here too. Saved runs keep the filters (item types,
+  // items, open/closed, visited, sort, search), on this device; starting one runs what those filters show at that moment.
+  let RUN = null, runOpen = false; // the run in progress, as the userscript tells it: { key, title, n, pos, seen, next }
+  const RUN_MAX = 300;
+  const usRuns = () => verAtLeast(usVersion(), '0.5.18');
+  let savedRuns = (() => { const a = ls.get('runs', []); return Array.isArray(a) ? a.filter(x => x && typeof x.name === 'string' && x.f && typeof x.f === 'object').slice(0, 12) : []; })();
+  const curFilters = () => ({ chips: [...st.chips], items: [...st.items], baz: st.baz, visit: st.visit, sort: st.sort, q: st.q.trim() });
+  const SORT_LABEL = { rank: 'most bought from', i: 'most items', s: 'most spent', open: 'open first', visit: 'recently visited', name: 'name A–Z' };
+  function filterText(f) {
+    const parts = (f.chips || []).concat((f.items || []).map(itemName));
+    if (f.baz === 'open') parts.push('open'); else if (f.baz === 'closed') parts.push('closed');
+    if (f.visit === 'yes') parts.push('visited'); else if (f.visit === 'no') parts.push('not visited');
+    if (f.q) parts.push(`"${f.q}"`);
+    return (parts.length ? parts.join(' + ') : 'your whole list') + ' · ' + (SORT_LABEL[f.sort] || SORT_LABEL.rank);
+  }
+  // The list for these filters, without changing what's on screen.
+  function listFor(f) {
+    const keep = { q: st.q, chips: st.chips, items: st.items, baz: st.baz, visit: st.visit, sort: st.sort };
+    Object.assign(st, { q: String(f.q || ''), chips: new Set(f.chips || []), items: new Set((f.items || []).map(Number)),
+      baz: ['open', 'closed'].includes(f.baz) ? f.baz : 'any', visit: ['yes', 'no'].includes(f.visit) ? f.visit : 'any', sort: SORT_LABEL[f.sort] ? f.sort : 'rank' });
+    try { return compute(); } finally { Object.assign(st, keep); }
+  }
+  // A run of these cards: the sellers in order, what this page knows of them, and where to start (the first one known to be
+  // open; else the first not known to be closed).
+  function runPlan(rows, title) {
+    const ids = rows.map(x => x.s.id).slice(0, RUN_MAX), known = {}, names = {};
+    for (const id of ids) {
+      const b = baz(id), l = latest(id), nm = nameOf(id);
+      if (l && (b === 'open' || b === 'closed')) known[id] = [b === 'open' ? 1 : 0, Math.round(l.at)];
+      if (nm) names[id] = nm;
+    }
+    const first = ids.find(id => baz(id) === 'open') || ids.find(id => baz(id) !== 'closed') || 0;
+    return { title, ids, known, names, first, open: ids.filter(id => baz(id) === 'open').length };
+  }
+  function readRun() {
+    let r = null; try { r = JSON.parse(usAttr('data-gc-run') || 'null'); } catch (e) { /* none */ }
+    RUN = r && typeof r === 'object' && Number(r.n) > 0 ? r : null;
+    if (RUN && RUN.seen && typeof RUN.seen === 'object') { // sellers visited in the run count as visited on this device
+      let changed = false;
+      for (const [k, t] of Object.entries(RUN.seen)) {
+        const id = Number(k), at = Number(t);
+        if (id > 0 && at > (visits[id] || 0) && at <= Date.now() + 60000) { visits[id] = at; changed = true; }
+      }
+      if (changed) { ls.set('visits', visits); if (st.sort === 'visit') renderSoon(); else refreshGlow(); }
+    }
+    renderRunBtn(); if (runOpen) renderRun();
+  }
+  document.addEventListener('gc:run', readRun); // the userscript says how the run stands (when asked, and when it changes)
+  function renderRunBtn() {
+    const b = $('runBtn'); if (!b) return;
+    b.innerHTML = '▶<span class="rl"> Run</span>' + (RUN ? `<span class="rp"> ${Math.max(0, Number(RUN.pos) + 1)}/${RUN.n}</span>` : ''); // (phones: ▶ and how far)
+    b.classList.toggle('on', !!RUN);
+    b.setAttribute('aria-expanded', String(runOpen));
+  }
+  function renderRun() {
+    const box = $('runbox'); if (!box) return;
+    box.hidden = !runOpen; if (!runOpen) { box.innerHTML = ''; return; }
+    const nameIn = $('runName'), typed = nameIn ? nameIn.value : '', typing = nameIn && document.activeElement === nameIn;
+    fillRun(box);
+    const ni = $('runName'); if (ni && typed) ni.value = typed; if (ni && typing) ni.focus({ preventScroll: true });
+  }
+  function fillRun(box) {
+    const head = `<div class="rb-head"><h3>▶ Bazaar runs</h3><button class="tour-skip" type="button" data-runclose>Close</button></div>`;
+    if (!premOn()) {
+      box.innerHTML = head + `<p>Go through your sellers one after another: a bar on Torn takes you to the next <b>open</b> bazaar with one tap. Run your whole list or just what your filters show, and save the runs you do often.</p>
+        <p>Runs are part of <b>⭐ Premium</b>${PREMIUM ? ` (send 1 Xanax to ${ownerText()} in Torn with the message <b>Gilded Compass</b>; each adds ${daysText(PREMIUM.daysPerXanax || 14)})` : ''}.</p>
+        <p><button class="btn small gold" type="button" data-runprem>See premium</button></p>`;
+      return;
+    }
+    if (!usRuns()) {
+      box.innerHTML = head + `<p>Runs need the <b>🧭 userscript 0.5.18</b> or newer${hasUserscript() ? ` (this device has ${esc(usVersion())})` : ''}. Greasy Fork updates it by itself, usually within a day, or update it now:</p>
+        <p><a class="btn small gold" href="${GF}" target="_blank" rel="noopener noreferrer">Update the userscript</a></p>`;
+      return;
+    }
+    const shown = runPlan(list, filterText(curFilters())), all = runPlan(listFor({}), 'your whole list');
+    const startBtn = (kind, p, label, gold) => p.ids.length
+      ? `<a class="btn${gold ? ' gold' : ''}" data-run="${kind}" href="${p.first ? bazaar(p.first) : '#'}" target="_blank" rel="noopener noreferrer">▶ ${label} · ${fmt(p.ids.length)} seller${p.ids.length === 1 ? '' : 's'}${p.open ? ` (${fmt(p.open)} open)` : ''}</a>` : '';
+    const going = RUN ? `<div class="rb-now"><span>Run in progress: <b>${esc(RUN.title || 'bazaar run')}</b> · ${fmt(Object.keys(RUN.seen || {}).length)} of ${fmt(RUN.n)} visited</span>
+        <span>${RUN.next ? `<a class="btn small gold" data-rungo href="${bazaar(RUN.next)}" target="_blank" rel="noopener noreferrer">Carry on ▸</a> ` : ''}<button class="btn small" type="button" data-runend>End run</button></span></div>` : '';
+    box.innerHTML = head + going + `<p class="rb-how">Opens the first open bazaar on Torn. Then tap <b>Next ▸</b> on the bar at the bottom of Torn after each one: it skips sellers that are closed (it checks the next ones with your key while you look). The order is the order of your list. ${list.length > RUN_MAX || all.ids.length > RUN_MAX ? `A run takes the first ${RUN_MAX}.` : ''}</p>
+      <div class="rb-go">${startBtn('shown', shown, filtering() || st.q.trim() || st.baz !== 'any' || st.visit !== 'any' ? 'Run what\'s shown' : 'Run your list', shown, true)}${filtering() || st.q.trim() || st.baz !== 'any' || st.visit !== 'any' ? startBtn('all', all, 'Run your whole list', all, false) : ''}</div>
+      ${!shown.ids.length ? '<p class="rb-msg">Nothing is shown with these filters, so there is nothing to run.</p>' : ''}
+      <p class="rb-msg" id="runMsg" role="status"></p>
+      <div class="rb-sec"><b>Saved runs</b> <span>(kept on this device)</span></div>
+      ${savedRuns.length ? `<div class="rb-saved">${savedRuns.map((r, i) => `<div class="rb-row"><a class="btn small" data-run="saved:${i}" href="#" target="_blank" rel="noopener noreferrer">▶ ${esc(r.name)}</a><span class="rb-f">${esc(filterText(r.f))}</span><button class="linkbtn" type="button" data-rundel="${i}" aria-label="Delete the saved run ${esc(r.name)}">Delete</button></div>`).join('')}</div>` : '<p class="rb-f">None yet. Pick filters (an item type, Open…), then save them here as a run you can start again in one tap.</p>'}
+      <div class="rb-save"><input id="runName" maxlength="40" placeholder="Name, e.g. Plushie run" aria-label="Name for this run"><button class="btn small" type="button" data-runsave${savedRuns.length >= 12 ? ' disabled title="12 saved runs at most: delete one first"' : ''}>Save what's shown</button></div>`;
+  }
+  function openRun(on) { runOpen = on; renderRun(); renderRunBtn(); if (on) document.dispatchEvent(new Event('gc:runget')); }
+  $('runBtn').addEventListener('click', () => openRun(!runOpen));
+  $('runbox').addEventListener('click', e => {
+    const msg = t => { const m = $('runMsg'); if (m) m.textContent = t; };
+    if (e.target.closest('[data-runclose]')) return openRun(false);
+    if (e.target.closest('[data-runprem]')) { openRun(false); showSettings(true); window.scrollTo(0, 0); return; }
+    if (e.target.closest('[data-runend]')) { document.dispatchEvent(new Event('gc:runend')); return; }
+    if (e.target.closest('[data-runsave]')) {
+      const name = ($('runName').value || '').trim().slice(0, 40) || filterText(curFilters()).split(' · ')[0];
+      savedRuns = savedRuns.filter(r => r.name !== name).concat({ name, f: curFilters() }).slice(-12);
+      ls.set('runs', savedRuns); renderRun(); return;
+    }
+    const del = e.target.closest('[data-rundel]');
+    if (del) { savedRuns.splice(Number(del.dataset.rundel), 1); ls.set('runs', savedRuns); renderRun(); return; }
+    const go = e.target.closest('[data-rungo]');
+    if (go) { if (RUN && RUN.next) { visits[RUN.next] = Date.now(); ls.set('visits', visits); refreshGlow(); } return; }
+    const a = e.target.closest('a[data-run]'); if (!a) return;
+    // the run is worked out again now (the list may have changed since the box was drawn), and the link goes to its first stop
+    const kind = a.dataset.run, sv = kind.startsWith('saved:') ? savedRuns[Number(kind.slice(6))] : null;
+    if (!premOn() || !usRuns() || (kind.startsWith('saved:') && !sv)) { e.preventDefault(); return; }
+    const p = kind === 'all' ? runPlan(listFor({}), 'your whole list') : sv ? runPlan(listFor(sv.f), sv.name) : runPlan(list, filterText(curFilters()));
+    if (!p.first) { e.preventDefault(); msg(p.ids.length ? 'All of these sellers were closed at the last check. Press Check now for a fresh look.' : 'Nothing to run: no sellers match these filters.'); return; }
+    a.href = bazaar(p.first);
+    const de = document.documentElement;
+    de.setAttribute('data-gc-runstart', JSON.stringify({ key: Date.now().toString(36), title: p.title, ids: p.ids, known: p.known, names: p.names, until: PREMIUM.until }));
+    document.dispatchEvent(new Event('gc:runstart')); // the userscript keeps it (and answers with gc:run)
+    visits[p.first] = Date.now(); ls.set('visits', visits); refreshGlow();
+  });
+  $('runbox').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'runName') { e.preventDefault(); const b = $('runbox').querySelector('[data-runsave]'); if (b && !b.disabled) b.click(); } });
   // Status changes: update seals and names in place; only re-render when filters or sorting depend on them.
   function patchCards(changed) {
     // re-render when the list itself changes: a seller now without a bazaar leaves it, and one that has a bazaar again (or was
@@ -1090,6 +1211,7 @@
     token = null; ls.set('token', null);
     ownerButton(false);
     tourAt = -1; $('tour').hidden = true;
+    runOpen = false; RUN = null; renderRun(); renderRunBtn();
     DATA = EMPTY; RAW = []; ME = null; LAST = 0; SEEN = new Set(); TOPS = []; KEEPS = new Map(); FRESH.clear(); CHECKED.clear(); STATUS.clear(); since = 0; autoChecked = false;
     $('tagline').textContent = 'Every bazaar you buy from'; $('whoName').textContent = ''; $('svWho').textContent = ''; // nothing of the last person stays on screen
     $('rows').innerHTML = ''; $('strip').innerHTML = '';
@@ -1104,13 +1226,14 @@
     autoCheck();
     syncNotes();
     if (ME && !ls.get('toured', 0) && tourAt < 0) openTour(); // first time here on this device
+    readRun(); document.dispatchEvent(new Event('gc:runget')); // a bazaar run in progress (and who you visited in it)
     if (location.hash === '#settings') { history.replaceState({ gc: 'settings' }, '', '#settings'); showSettings(true); }
     if (started) return;
     started = true;
     setInterval(() => { if (!document.hidden && token && (Date.now() - activeAt < 600000 || Date.now() - polledAt > 60000)) poll(); }, 5000);
     setInterval(refreshGlow, 20000);
     setInterval(() => { if (!document.hidden && token) renderStatus(); }, 5000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && token) poll(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && token) { poll(); document.dispatchEvent(new Event('gc:runget')); } });
     setInterval(() => { if (!document.hidden && token) renderStrip(); }, 30000); // keeps "checked N ago" current
   }
   $('logoutBtn').addEventListener('click', async () => {

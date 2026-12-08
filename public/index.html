@@ -84,6 +84,24 @@ header.brand { padding: 20px 0 10px; display: flex; align-items: center; gap: 14
 .tour p { margin: 6px 0; font-size: 14px; line-height: 1.5; }
 .tour ul { margin: 6px 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
 .tour li { margin: 5px 0; }
+/* ▶ bazaar runs (premium) */
+#runBtn.on { border-color: var(--gold); color: var(--gold); font-weight: 700; }
+.runbox h3 { margin: 0; }
+.rb-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; }
+.rb-how, .rb-f { color: var(--muted); font-size: 13px !important; }
+.rb-go { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.rb-go .btn, .rb-row .btn { text-decoration: none; display: inline-block; }
+.rb-msg { color: var(--warn); font-size: 13px !important; margin: 4px 0 !important; }
+.rb-msg:empty { display: none; }
+.rb-now { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin: 6px 0 8px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--gold2); font-size: 13.5px; }
+.rb-now .btn { text-decoration: none; }
+.rb-sec { margin: 14px 0 6px; font-size: 13.5px; }
+.rb-sec span { color: var(--muted); font-size: 12.5px; }
+.rb-saved { display: flex; flex-direction: column; gap: 6px; }
+.rb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.rb-row .rb-f { flex: 1; min-width: 140px; }
+.rb-save { display: flex; gap: 8px; margin-top: 10px; }
+.rb-save input { flex: 1; min-width: 0; padding: 7px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--text); font: inherit; font-size: 13.5px; }
 .tour .seal { vertical-align: -4px; }
 .tour-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .tour-dots { display: flex; gap: 6px; }
@@ -267,6 +285,7 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
   .who { width: 100%; text-align: left; }
   #statusline { justify-content: flex-start; }
   #filtersBtn { display: inline-block; }
+  #runBtn .rl { display: none; } /* phones: just ▶ (and how far a run is), so the search box keeps its room */
   #filters { display: none; }
   body.filters-open #filters { display: block; }
   #sort { display: none; }
@@ -332,9 +351,12 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
         <option value="open">Open first</option><option value="visit">Recently visited</option><option value="name">Name A–Z</option>
       </select>
       <button class="btn" id="filtersBtn" aria-expanded="false" aria-controls="filters">Filters</button>
+      <button class="btn" id="runBtn" aria-expanded="false" aria-controls="runbox" aria-label="Bazaar runs" title="Bazaar runs (premium): go through your sellers one after another, with a Next button on Torn">▶<span class="rl"> Run</span></button>
       <button class="btn gold" id="checkBtn" title="Reads your log for new purchases (with the 🧭 userscript), then checks whether bazaars are open: new sellers, your regulars and the cards shown (a check made in the last 30 seconds, by you or another player, counts)">⟳ Check now</button>
       <span id="checkMsg"></span>
     </div>
+
+    <section id="runbox" class="tour runbox" hidden aria-label="Bazaar runs" aria-live="polite"></section>
 
     <div class="itembar" id="itemBar" hidden></div>
 
