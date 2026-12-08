@@ -4,7 +4,7 @@
 -- last_seen: last opened the list (at most hourly); premium_until / premium_note: unused since v15 (the premium table)
 CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0);
 -- premium per player: until = premium ends then; trial_at = when they got the free 2-week trial (once per Torn account).
--- "Delete my data" clears the row except trial_at (so the trial isn't given twice).
+-- "Delete my data" clears the note and keeps only an end date still to come (premium they can come back to) and trial_at.
 CREATE TABLE IF NOT EXISTS premium (uid INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, note TEXT, trial_at INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0);
 -- Xanax sent to the site owner, read from the owner's "Item receive" log by the owner's userscript: one row per log entry
 -- (status: credited, undone, attention = anonymous / no sender, deleted = the player deleted their data: who is gone);

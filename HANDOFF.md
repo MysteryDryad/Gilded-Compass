@@ -50,11 +50,12 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   - **Free 2-week trial, once per Torn account**: everyone already on the site got it when v15 went live (migration 15, on top
     of any premium they had); everyone else gets it at their first sign-in (`login`). `premium.trial_at` = when; it is never
     given twice.
-  - **"Delete my data" removes premium too** (it is the player's data, paid or not): the `premium` row keeps only `trial_at`
-    (`until` 0, no note; deleted outright if they never had a trial), so the trial isn't given again; their `payments` lose
-    `sender`/`uid` (a credited one becomes `deleted`: the log id stays so the same Xanax can't be counted again);
-    `admin_log` rows about them lose `target` and `detail`; their id leaves every `status.neg`. Premium time left is lost
-    (the button says so when they have paid time). Disclosed in "Data storage" and in Settings › Account.
+  - **"Delete my data" wipes their data but not a running subscription**: the `premium` row keeps only `until` if it is still
+    to come (they can come back and use it until it runs out, or add to it with a new Xanax; trial time too) and `trial_at`
+    (so the trial isn't given again); the owner's note goes, and the row goes entirely if neither is left. Their `payments`
+    lose `sender`/`uid` (a credited one becomes `deleted`: the log id stays so the same Xanax can't be counted again);
+    `admin_log` rows about them lose `target` and `detail`; their id leaves every `status.neg`. The button says premium
+    stays; disclosed in "Data storage" and in Settings › Account.
   - **Paying: 1 Xanax sent to the site owner in Torn with the message "Gilded Compass" = 14 days** (`daysPerXanax`, changeable
     in the dashboard; days add on top of the time left). Only a Xanax whose message has "Gilded Compass" in it counts
     (`PAY_MESSAGE`, any capitals, with or without the space): the owner gets Xanax for other things too. The userscript sends

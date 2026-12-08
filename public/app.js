@@ -1068,7 +1068,7 @@
   $('forgetBtn').addEventListener('click', async e => {
     const b = e.currentTarget;
     if (!b.classList.contains('armed')) {
-      b.classList.add('armed'); b.textContent = premOn() && !premTrial() ? `Click again to delete all your data, and your ${daysText(premLeft())} of premium` : 'Click again to delete all your data from this site';
+      b.classList.add('armed'); b.textContent = premOn() ? `Click again to delete all your data (your premium stays: ${daysText(premLeft())} left)` : 'Click again to delete all your data from this site';
       forgetT = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Delete my data'; }, 5000);
       return;
     }

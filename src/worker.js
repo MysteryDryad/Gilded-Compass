@@ -15,7 +15,7 @@ const SCHEMA = [
   // premium table)
   'CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0)',
   // premium per player: until = premium ends then; trial_at = when they got the free trial (once per Torn account). "Delete my
-  // data" clears the row except trial_at (so the trial isn't given twice).
+  // data" clears the note and keeps only an end date still to come (premium they can come back to) and trial_at.
   'CREATE TABLE IF NOT EXISTS premium (uid INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, note TEXT, trial_at INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0)',
   // Xanax sent to the site owner, read from the owner's "Item receive" log by the owner's userscript: one row per log entry
   // (status: credited, undone, attention = anonymous / no sender, deleted = the player deleted their data: who is gone);
@@ -425,13 +425,14 @@ async function putTops(req, env, me) {
 }
 // Deletes everything stored for this user. Their sellers stay in the shared bazaar list (public info) but drop out of the top tier.
 // Their premium end date (and Xanax payments) stay, so they keep time they paid for and the free trial isn't given twice.
-// Everything about the player goes, premium included (time left, the Xanax they sent: payments lose who sent them, the owner's
-// dashboard log loses who it was about). Only "this Torn account already had its free trial" (premium.trial_at) stays, so
-// the trial isn't given again at the next sign-in.
+// Everything about the player goes (the Xanax they sent: payments lose who sent them; the owner's dashboard log loses who it
+// was about), except two things in `premium`: when their premium ends, if it hasn't yet (they can come back and use it until
+// it runs out, or add to it), and trial_at ("this Torn account already had its free trial", so it isn't given twice).
 async function forget(env, me) {
+  const t = now();
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM premium WHERE uid = ?1 AND trial_at = 0').bind(me.uid),
-    env.DB.prepare('UPDATE premium SET until = 0, note = NULL, updated = ?2 WHERE uid = ?1').bind(me.uid, now()),
+    env.DB.prepare('DELETE FROM premium WHERE uid = ?1 AND trial_at = 0 AND until <= ?2').bind(me.uid, t),
+    env.DB.prepare('UPDATE premium SET until = CASE WHEN until > ?2 THEN until ELSE 0 END, note = NULL, updated = ?2 WHERE uid = ?1').bind(me.uid, t),
     env.DB.prepare('UPDATE payments SET sender = NULL WHERE sender = ?1').bind(me.uid),
     env.DB.prepare("UPDATE payments SET uid = NULL, status = 'deleted' WHERE uid = ?1").bind(me.uid),
     env.DB.prepare('UPDATE admin_log SET target = NULL, detail = NULL WHERE target = ?1').bind(me.uid),
