@@ -41,7 +41,7 @@
   const pinned = id => !!(KEEPS.get(id) || {}).pin;
   const removed = id => !!(KEEPS.get(id) || {}).hide; // you took this seller off your list
   let removedNames = ls.get('removedNames', {}); // id -> name when removed (the site may forget the name later)
-  const setKeeps = rows => { KEEPS = new Map(rows.map(([id, p, n, h]) => [id, { pin: p, note: n, hide: h || 0 }])); };
+  const setKeeps = rows => { const old = KEEPS; KEEPS = new Map(rows.map(([id, p, n, h, nm]) => [id, { pin: p, note: n, hide: h || 0, name: nm || (old.get(id) || {}).name || null }])); };
   let SEEN = new Set(), TOPS = []; // purchase log ids already here (a purchase sent twice counts once); your top 100 as the site knows it
   let DATA = EMPTY;
   const STATUS = new Map(); // id -> { o, b, m, t, name, nt }
@@ -400,6 +400,7 @@
     const d = await getJSON('/api/data' + (more && LAST ? '?after=' + LAST : ''));
     if (d._status !== 200 || !Array.isArray(d.purchases)) throw new Error(typeof d.error === 'string' ? d.error : 'The site answered HTTP ' + d._status);
     ME = d.me || null;
+    ownerButton(!!(ME && ME.owner));
     if (ME) { const who = `<b>${esc(ME.name || 'player')}</b> [${Number(ME.uid) || ''}]`; $('whoName').innerHTML = who; $('svWho').innerHTML = who; }
     if (!(more && LAST)) { RAW = []; SEEN = new Set(); }
     for (const p of d.purchases || []) { // [ts, seller, items, cost_each, cost_total, log id]
@@ -788,7 +789,24 @@
     if (document.body.classList.contains('in-settings')) renderRemoved();
     return true;
   }
-  const removedName = id => nameOf(id) || removedNames[id] || 'Player ' + id;
+  const removedName = id => nameOf(id) || (KEEPS.get(id) || {}).name || removedNames[id] || 'Player ' + id;
+  const knownName = id => !!(nameOf(id) || (KEEPS.get(id) || {}).name || removedNames[id]);
+  // Removed sellers whose name the site lost (before 2026-12-08 the daily cleanup deleted it): the 🧭 userscript (0.5.16+)
+  // looks them up once (Torn's public player info, up to 50 at a time) and the site keeps them from then on.
+  const NAMEASKED = new Set();
+  async function lookUpRemovedNames(ids) {
+    const want = ids.filter(id => !knownName(id) && !NAMEASKED.has(id)).slice(0, 50);
+    if (!want.length || !hasUserscript() || !verAtLeast(usVersion(), '0.5.16')) return;
+    want.forEach(id => NAMEASKED.add(id));
+    document.documentElement.setAttribute('data-gc-names', JSON.stringify(want));
+    const r = await bridge('gc:names', 'gc:named', 'data-gc-names-result', 90000);
+    let n = 0;
+    for (const [id, nm] of (r && Array.isArray(r.names) ? r.names : [])) {
+      const k = KEEPS.get(Number(id)); if (!k || typeof nm !== 'string' || !nm) continue;
+      k.name = nm; removedNames[Number(id)] = nm; n++;
+    }
+    if (n) { ls.set('removedNames', removedNames); if (document.body.classList.contains('in-settings')) renderRemoved(); }
+  }
   $('rows').addEventListener('click', async e => {
     const b = e.target.closest('[data-rm]'); if (!b) return;
     const id = Number(b.dataset.rm);
@@ -799,8 +817,9 @@
   function renderRemoved() {
     const ids = [...KEEPS].filter(([, k]) => k.hide).map(([id]) => id).sort((a, b) => removedName(a).localeCompare(removedName(b)));
     $('removedList').innerHTML = ids.length
-      ? ids.map(id => `<div class="rmrow"><span>${esc(removedName(id))} <span class="sid">[${id}]</span></span><button class="btn small" data-restore="${id}">Restore</button></div>`).join('')
+      ? ids.map(id => `<div class="rmrow"><span class="rmname"><a class="rmlink" href="${profile(id)}" target="_blank" rel="noopener noreferrer" title="Open their profile">${esc(removedName(id))}</a> <span class="rmid">[${id}]</span></span><button class="btn small" data-restore="${id}">Restore</button></div>`).join('')
       : '<p>None. Tap the red <span class="rm-ic">−</span> on a seller to remove it.</p>';
+    lookUpRemovedNames(ids);
   }
   $('removedList').addEventListener('click', async e => {
     const b = e.target.closest('[data-restore]'); if (!b) return;
@@ -867,6 +886,27 @@
     $('settingsView').hidden = !on;
     $('cogBtn').setAttribute('aria-pressed', on);
     if (on) { fillSettings(); window.scrollTo(0, 0); }
+  }
+  // ---------- owner dashboard: the button exists only for the site owner (the site says so in /api/data, and checks every
+  // dashboard request again); its code (admin.js) is loaded only when that button is used ----------
+  function ownerButton(on) {
+    let b = document.getElementById('ownerBtn');
+    if (!on) { if (b) b.remove(); if (window.GCAdmin) window.GCAdmin.close(); return; }
+    if (b) return;
+    b = document.createElement('button');
+    b.id = 'ownerBtn'; b.className = 'cog'; b.type = 'button'; b.title = 'Owner dashboard'; b.setAttribute('aria-label', 'Owner dashboard'); b.textContent = '🛠';
+    $('cogBtn').before(b);
+    b.addEventListener('click', openOwner);
+  }
+  let adminLoading = null;
+  function openOwner() {
+    if (!ME || !ME.owner) return;
+    window.GCOwnerAPI = { getJSON, esc, fmt, money, profile, me: () => ME };
+    if (!adminLoading) adminLoading = new Promise((res, rej) => {
+      const s = document.createElement('script'); s.src = '/admin.js'; s.onload = res; s.onerror = () => { adminLoading = null; rej(); };
+      document.body.appendChild(s);
+    });
+    adminLoading.then(() => window.GCAdmin && window.GCAdmin.open()).catch(() => toast('Could not load the owner dashboard. Try again.'));
   }
   $('cogBtn').addEventListener('click', () => {
     if (document.body.classList.contains('in-settings')) { history.back(); return; }
@@ -958,6 +998,7 @@
   });
   function signedOut(kind) {
     token = null; ls.set('token', null);
+    ownerButton(false);
     DATA = EMPTY; RAW = []; ME = null; LAST = 0; SEEN = new Set(); TOPS = []; KEEPS = new Map(); FRESH.clear(); CHECKED.clear(); STATUS.clear(); since = 0; autoChecked = false;
     $('tagline').textContent = 'Every bazaar you buy from'; $('whoName').textContent = ''; $('svWho').textContent = ''; // nothing of the last person stays on screen
     $('rows').innerHTML = ''; $('strip').innerHTML = '';

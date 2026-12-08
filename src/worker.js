@@ -11,7 +11,11 @@ import { statusChanged, validIds, validBuy, validResult, newToken, sha256hex, be
 
 const SCHEMA = [
   // synced_to: the newest log entry a device has finished reading and sending (other devices start from there)
-  'CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0)',
+  // premium_until: premium ends then (0 = none; set by the owner, later also by Xanax payments); last_seen: last opened the
+  // list (written at most once an hour)
+  'CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0)',
+  // what the site owner changed in the owner dashboard (who, for whom, what)
+  'CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, created INTEGER NOT NULL)',
   'CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid)',
   // one row per upload: data = JSON [[ts, seller, [[item, qty]], cost_each, cost_total, log id], ...]
@@ -30,7 +34,7 @@ const SCHEMA = [
   // per player and seller: pinned / has a note (only that a note exists; the text stays on their device) = never dropped;
   // hide = when the player removed it (0 = not removed): off their list until they buy from it again or restore it
   'CREATE TABLE IF NOT EXISTS keeps (uid INTEGER NOT NULL, seller INTEGER NOT NULL, pin INTEGER NOT NULL DEFAULT 0, note INTEGER NOT NULL DEFAULT 0, hide INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, seller)) WITHOUT ROWID',
-  "INSERT OR IGNORE INTO meta (k, v) VALUES ('schemaV', '13')"
+  "INSERT OR IGNORE INTO meta (k, v) VALUES ('schemaV', '14')"
 ];
 const FATAL_CODES = new Set([1, 2, 10, 13, 16, 18]); // key missing, wrong, owner jailed, inactive, too low, paused
 const SESSION_DAYS = 180;
@@ -74,7 +78,7 @@ async function withSchema(env, fn) {
 // v11: users.synced_to (one "last synced" point for all of a player's devices).
 // v12: every seller marked "no bazaar" or "no such player" goes back to "not checked yet" (some were marked wrongly), and is
 // checked again the next time it is shown.
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 const MIGRATIONS = {
   2: ['CREATE INDEX IF NOT EXISTS status_kind ON status(kind)', 'DROP INDEX IF EXISTS status_kind_t', 'DROP INDEX IF EXISTS status_name'],
   3: ['ALTER TABLE status ADD COLUMN u INTEGER NOT NULL DEFAULT 0', 'UPDATE status SET u = MAX(t, name_t) WHERE u = 0 AND (t > 0 OR name_t > 0)',
@@ -101,7 +105,10 @@ const MIGRATIONS = {
         name_t = CASE WHEN name = '(not found)' THEN 0 ELSE name_t END, name = CASE WHEN name = '(not found)' THEN NULL ELSE name END
         WHERE has_bazaar = 0 OR missing = 1`],
   // who confirmed a negative answer; the ones stored so far (all from 0.5.10+ userscripts) count as confirmed by everyone
-  13: [`ALTER TABLE status ADD COLUMN neg TEXT NOT NULL DEFAULT '[]'`, `UPDATE status SET neg = '["*"]' WHERE has_bazaar = 0 OR missing > 0`]
+  13: [`ALTER TABLE status ADD COLUMN neg TEXT NOT NULL DEFAULT '[]'`, `UPDATE status SET neg = '["*"]' WHERE has_bazaar = 0 OR missing > 0`],
+  14: ['ALTER TABLE users ADD COLUMN premium_until INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE users ADD COLUMN premium_note TEXT',
+    'ALTER TABLE users ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0',
+    'CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT)']
 };
 // A negative answer ("no bazaar", "account gone", "private") not confirmed by this player's own key is shown to them as "not
 // checked yet": SQL for a status row `s` and the player ?1, and the same in JS.
@@ -209,7 +216,9 @@ async function prune(env) {
     env.DB.prepare(`${LIST_CTE} UPDATE usets SET sellers = y.s FROM y WHERE usets.uid = y.uid`).bind(start),
     env.DB.prepare(`${LIST_CTE} DELETE FROM usets WHERE uid NOT IN (SELECT uid FROM y)`).bind(start),
     env.DB.prepare('DELETE FROM tops WHERE NOT EXISTS (SELECT 1 FROM usets u, json_each(u.sellers) j WHERE u.uid = tops.uid AND j.value = tops.seller)'),
-    env.DB.prepare('DELETE FROM status WHERE id NOT IN (SELECT j.value FROM usets u, json_each(u.sellers) j)'),
+    // (a seller someone pinned, wrote a note for or removed keeps its row, so its name stays: removed sellers are on nobody's list)
+    env.DB.prepare('DELETE FROM status WHERE id NOT IN (SELECT j.value FROM usets u, json_each(u.sellers) j) AND id NOT IN (SELECT seller FROM keeps)'),
+    env.DB.prepare('DELETE FROM admin_log WHERE t < ?1').bind(now() - 365 * 86400),
     env.DB.prepare("DELETE FROM meta WHERE k LIKE 'lock:%' AND json_extract(v, '$.until') < ?1").bind(now()),
     metaSet(env, 'pruned', day)
   ]);
@@ -252,17 +261,20 @@ const SETTINGS = { lookback: HISTORY_DAYS };
 // Raw purchases [ts, seller, items, cost_each, cost_total, log id] plus Torn's item list; the browser adds them up.
 // `after`: only bundles stored after that one (an open page fetches just the new ones). `last` says where to carry on.
 async function getData(env, me, after) {
+  const t = now();
   const [b, items, u, tp, kp] = await env.DB.batch([
     env.DB.prepare('SELECT seq, data FROM pbatches WHERE uid = ?1 AND seq > ?2 AND tmax >= ?3 ORDER BY seq').bind(me.uid, after, historyStart()),
     env.DB.prepare("SELECT v FROM meta WHERE k IN (?1, 'items') ORDER BY k = 'items' LIMIT 1").bind('items:' + me.uid), env.DB.prepare('SELECT last_upload AS v FROM users WHERE uid = ?1').bind(me.uid),
     env.DB.prepare('SELECT seller FROM tops WHERE uid = ?1').bind(me.uid),
-    env.DB.prepare('SELECT seller, pin, note, hide FROM keeps WHERE uid = ?1').bind(me.uid)
+    env.DB.prepare('SELECT k.seller, k.pin, k.note, k.hide, s.name FROM keeps k LEFT JOIN status s ON s.id = k.seller WHERE k.uid = ?1').bind(me.uid),
+    env.DB.prepare('UPDATE users SET last_seen = ?2 WHERE uid = ?1 AND last_seen < ?2 - 3600').bind(me.uid, t)
   ]);
+  const who = isOwner(env, me) ? Object.assign({}, me, { owner: true }) : me; // (only the site owner gets the owner dashboard button)
   const parts = b.results.map(r => inner(r.data)).filter(Boolean);
   const last = b.results.length ? b.results[b.results.length - 1].seq : after;
-  return rawJson(`{"me":${JSON.stringify(me)},"purchases":[${parts.join(',')}],"items":${firstV(items) || '{}'},` +
+  return rawJson(`{"me":${JSON.stringify(who)},"purchases":[${parts.join(',')}],"items":${firstV(items) || '{}'},` +
     `"settings":${JSON.stringify(SETTINGS)},"tops":${JSON.stringify(tp.results.map(r => r.seller))},` +
-    `"keeps":${JSON.stringify(kp.results.map(r => [r.seller, r.pin, r.note, r.hide]))},` +
+    `"keeps":${JSON.stringify(kp.results.map(r => [r.seller, r.pin, r.note, r.hide, r.name && r.name !== '(not found)' ? r.name : null]))},` +
     `"last":${Number(last) || 0},"lastUpload":${Number(firstV(u)) || 0},"now":${now()}}`);
 }
 // Only this user's sellers. First load (since = 0): walk the player's seller list once. Later polls: find the few rows
@@ -563,6 +575,126 @@ async function postItems(req, env, me) {
   return json({ ok: true });
 }
 
+/* ---------- names of the sellers a player pinned, noted or removed ---------- */
+// Removed sellers are on nobody's list, so the daily cleanup used to delete their row and name; the page then showed
+// "Player 1234". The userscript (0.5.16+) looks up the missing names (Torn's public player info) and sends them here: only for
+// this player's own kept sellers, and only where the site has no name.
+async function postKeepNames(req, env, me) {
+  if (!isJson(req)) return json({ error: 'JSON body required' }, 415);
+  let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
+  const names = (Array.isArray(body && body.names) ? body.names : []).slice(0, 50)
+    .filter(n => Array.isArray(n) && /^\d{1,10}$/.test(String(n[0])) && typeof n[1] === 'string' && n[1].trim() && n[1].length <= 40)
+    .map(n => [Number(n[0]), n[1].trim()]);
+  if (!names.length) return json({ ok: true, saved: 0 });
+  const q = await dayCounter(env, me.uid);
+  if ((q.changes || 0) + names.length > DAY_CAP.changes) return json({ error: capMsg('bazaar changes') }, 429);
+  q.changes = (q.changes || 0) + names.length;
+  const t = now();
+  const [r] = await env.DB.batch([
+    env.DB.prepare(`INSERT INTO status (id, name, name_t, u)
+        SELECT json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), ?3, ?3 FROM json_each(?2) j
+        WHERE json_extract(j.value, '$[0]') IN (SELECT seller FROM keeps WHERE uid = ?1) AND true
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, name_t = excluded.name_t
+        WHERE status.name IS NULL OR status.name = '(not found)'`).bind(me.uid, JSON.stringify(names), t),
+    metaSet(env, 'day:' + me.uid, JSON.stringify(q))
+  ]);
+  return json({ ok: true, saved: r.meta.changes || 0 });
+}
+
+/* ---------- the owner dashboard (only the site owner's Torn id) ---------- */
+// The owner is the player with this Torn id (OWNER_UID in the Worker's settings can change it, e.g. for tests). The page shows
+// the dashboard button only when /api/data says `owner: true`, and every /api/admin/* call checks it again here.
+const OWNER_UID = 4500811;
+const ownerUid = env => Number(env && env.OWNER_UID) || OWNER_UID;
+const isOwner = (env, me) => !!me && Number(me.uid) === ownerUid(env);
+const PREMIUM_DEFAULTS = { trialDays: 14, daysPerXanax: 30 };
+async function premiumSettings(env) {
+  let s = {}; try { s = JSON.parse(firstV(await metaGet(env, 'premium').run()) || '{}'); } catch (e) { /* defaults */ }
+  return Object.assign({}, PREMIUM_DEFAULTS, s);
+}
+const adminLog = (env, me, target, action, detail) => env.DB.prepare('INSERT INTO admin_log (t, actor, target, action, detail) VALUES (?1, ?2, ?3, ?4, ?5)')
+  .bind(now(), me.uid, target == null ? null : target, action, detail == null ? null : String(detail).slice(0, 300));
+async function admin(req, env, url, p, m, me) {
+  const t = now(), dayStart = t - (t % 86400);
+  if (p === '/api/admin/overview' && m === 'GET') {
+    const [u, b, s, days, prem] = await env.DB.batch([
+      env.DB.prepare(`SELECT COUNT(*) AS players, COALESCE(SUM(created >= ?1), 0) AS new7, COALESCE(SUM(last_seen >= ?2), 0) AS today,
+          COALESCE(SUM(last_seen >= ?1), 0) AS week, COALESCE(SUM(premium_until > ?3), 0) AS premium FROM users`).bind(t - 7 * 86400, dayStart, t),
+      env.DB.prepare('SELECT COUNT(*) AS bundles, COALESCE(SUM(n), 0) AS purchases, COALESCE(SUM(LENGTH(data)), 0) AS bytes FROM pbatches'),
+      env.DB.prepare('SELECT COUNT(*) AS sellers, COALESCE(SUM(ck >= ?1), 0) AS checkedToday, COALESCE(SUM(has_bazaar = 1 AND missing = 0 AND is_open = 1), 0) AS open FROM status').bind(dayStart),
+      env.DB.prepare("SELECT substr(m.k, 5) AS uid, m.v, u.name FROM meta m LEFT JOIN users u ON u.uid = CAST(substr(m.k, 5) AS INTEGER) WHERE m.k LIKE 'day:%'"),
+      metaGet(env, 'premium')
+    ]);
+    const d = Math.floor(t / 86400), busy = [];
+    for (const r of days.results) {
+      let q = {}; try { q = JSON.parse(r.v || '{}'); } catch (e) { continue; }
+      if (q.d !== d) continue;
+      busy.push({ uid: Number(r.uid), name: r.name || null, uploads: q.uploads || 0, purchases: q.purchases || 0, checks: q.cks || 0, changes: q.changes || 0 });
+    }
+    busy.sort((a, b) => (b.checks + b.changes + b.purchases) - (a.checks + a.changes + a.purchases));
+    let ps = {}; try { ps = JSON.parse(firstV(prem) || '{}'); } catch (e) { /* defaults */ }
+    return json({ now: t, players: u.results[0], data: b.results[0], sellers: s.results[0], busiest: busy.slice(0, 10), caps: DAY_CAP,
+      premium: Object.assign({}, PREMIUM_DEFAULTS, ps) });
+  }
+  if (p === '/api/admin/players' && m === 'GET') {
+    const q = String(url.searchParams.get('q') || '').trim().slice(0, 40), off = Math.max(0, Number(url.searchParams.get('offset')) || 0);
+    const SORTS = { seen: 'u.last_seen DESC', joined: 'u.created DESC', purchases: 'purchases DESC', premium: 'u.premium_until DESC', name: 'u.name COLLATE NOCASE' };
+    const order = SORTS[url.searchParams.get('sort')] || SORTS.seen;
+    const like = '%' + q.replace(/[\\%_]/g, c => '\\' + c) + '%';
+    const where = `(?1 = '' OR u.name LIKE ?2 ESCAPE '\\' OR CAST(u.uid AS TEXT) = ?1)`;
+    const [rows, n] = await env.DB.batch([
+      env.DB.prepare(`SELECT u.uid, u.name, u.created, u.last_upload, u.last_seen, u.premium_until, u.premium_note,
+          (SELECT COALESCE(SUM(pb.n), 0) FROM pbatches pb WHERE pb.uid = u.uid) AS purchases,
+          (SELECT json_array_length(us.sellers) FROM usets us WHERE us.uid = u.uid) AS sellers
+        FROM users u WHERE ${where} ORDER BY ${order}, u.uid LIMIT 50 OFFSET ?3`).bind(q, like, off),
+      env.DB.prepare(`SELECT COUNT(*) AS n FROM users u WHERE ${where}`).bind(q, like)
+    ]);
+    return json({ now: t, total: n.results[0].n, offset: off, rows: rows.results });
+  }
+  if (p === '/api/admin/premium' && m === 'POST') {
+    let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
+    const uid = Number(body && body.uid);
+    if (!(uid > 0)) return json({ error: 'uid required' }, 400);
+    const cur = await env.DB.prepare('SELECT uid, name, premium_until, premium_note FROM users WHERE uid = ?1').bind(uid).first();
+    if (!cur) return json({ error: 'No player with that id has signed in to the site.' }, 404);
+    let until = cur.premium_until, what;
+    if (body.remove) { until = 0; what = 'removed premium'; }
+    else if (body.until != null) {
+      until = Math.trunc(Number(body.until));
+      if (!(until >= 0 && until < t + 20 * 365 * 86400)) return json({ error: 'Bad date' }, 400);
+      what = 'set premium until ' + new Date(until * 1000).toISOString().slice(0, 10);
+    } else if (body.days != null) {
+      const days = Math.trunc(Number(body.days));
+      if (!(Math.abs(days) >= 1 && Math.abs(days) <= 3650)) return json({ error: 'days must be 1 to 3650 (or -1 to -3650)' }, 400);
+      until = Math.max(0, (days > 0 ? Math.max(t, cur.premium_until) : cur.premium_until) + days * 86400);
+      if (until <= t) until = 0;
+      what = (days > 0 ? 'added ' : 'took off ') + Math.abs(days) + ' day' + (Math.abs(days) === 1 ? '' : 's') + ' of premium';
+    }
+    const note = body.note === undefined ? cur.premium_note : String(body.note || '').trim().slice(0, 200) || null;
+    if (!what && note === cur.premium_note) return json({ error: 'Nothing to change' }, 400);
+    if (!what) what = 'changed the note';
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET premium_until = ?2, premium_note = ?3 WHERE uid = ?1').bind(uid, until, note),
+      adminLog(env, me, uid, what, note && note !== cur.premium_note ? 'note: ' + note : null)
+    ]);
+    return json({ ok: true, row: { uid, name: cur.name, premium_until: until, premium_note: note } });
+  }
+  if (p === '/api/admin/settings' && m === 'GET') return json(await premiumSettings(env));
+  if (p === '/api/admin/settings' && m === 'POST') {
+    let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
+    const trialDays = Math.trunc(Number(body && body.trialDays)), daysPerXanax = Math.trunc(Number(body && body.daysPerXanax));
+    if (!(trialDays >= 0 && trialDays <= 60) || !(daysPerXanax >= 1 && daysPerXanax <= 365)) return json({ error: 'Trial: 0 to 60 days; days per Xanax: 1 to 365' }, 400);
+    const v = { trialDays, daysPerXanax };
+    await env.DB.batch([metaSet(env, 'premium', JSON.stringify(v)), adminLog(env, me, null, 'changed premium settings', `trial ${trialDays} days, ${daysPerXanax} days per Xanax`)]);
+    return json(v);
+  }
+  if (p === '/api/admin/log' && m === 'GET') {
+    const r = await env.DB.prepare('SELECT a.t, a.actor, a.target, u.name AS target_name, a.action, a.detail FROM admin_log a LEFT JOIN users u ON u.uid = a.target ORDER BY a.id DESC LIMIT 100').all();
+    return json({ rows: r.results });
+  }
+  return json({ error: 'Not found' }, 404);
+}
+
 // Content-Security-Policy reports (public/_headers, report-only for now): what the policy would have blocked on a visitor's
 // browser. Only logged (Cloudflare dashboard: Worker > Observability > logs, search "csp"), never stored and no database use.
 // Addresses lose their ?query and #part (a key or sign-in can't end up in the logs); a repeat is logged once per 10 minutes.
@@ -635,6 +767,9 @@ async function handle(req, env, url, p, m) {
     if (p === '/api/synced' && m === 'POST') return postSynced(req.clone(), env, me);
     if (p === '/api/items' && m === 'POST') return postItems(req.clone(), env, me);
     if (p === '/api/keep' && m === 'POST') return postKeep(req.clone(), env, me);
+    if (p === '/api/keep-names' && m === 'POST') return postKeepNames(req.clone(), env, me);
+    // the owner dashboard: only for the site owner's Torn id; anyone else gets "not found"
+    if (p.startsWith('/api/admin/')) return isOwner(env, me) ? admin(req, env, url, p, m, me) : json({ error: 'Not found' }, 404);
     return json({ error: 'Not found' }, 404);
   });
 }

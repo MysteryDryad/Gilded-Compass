@@ -32,6 +32,23 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   5 s. So most sizes finish as fast as before; a few just under a full minute's share finish later instead of standing still
   (spreading calls out uses next minute's room: a fundamental trade-off). The hard cap (60 a minute, 30 after "too many") is
   unchanged.
+- **Owner dashboard (schema v14)**: only for the site owner, Torn id **4500811** (`OWNER_UID` in `src/worker.js`; a Worker
+  variable `OWNER_UID` overrides it, which the tests use). `/api/data` adds `me.owner: true` for the owner only; the page then
+  makes a 🛠 button next to ⚙ (there is no button in the HTML for anyone else) and loads `public/admin.js` only when it is
+  tapped. Every `/api/admin/*` request checks the owner again and answers "not found" (404) to anyone else; `admin.js` holds
+  no data. It shows: overview (players, new this week, active today/this week from `users.last_seen`, written at most hourly
+  on `/api/data`; premium now; purchases stored and their size; sellers tracked, checked today, open), the players (search,
+  sort, purchases, sellers, premium; +30 days, add or take off days, set an end date, a note, remove premium with two taps;
+  `users.premium_until`, `premium_note`), the busiest players today (the daily counters against `DAY_CAP`), premium settings
+  (`meta` `premium` = {trialDays: 14, daysPerXanax: 30}; not used yet: premium isn't live) and the owner's changes
+  (`admin_log`, kept a year). Premium has no effect yet; Xanax payment detection and the bazaar run come later. Decided:
+  a 14-day trial from install (everyone already here: from launch day), reminders, runs are premium.
+- **Removed sellers keep their names (0.5.16)**: the daily cleanup used to delete the status row of a seller on nobody's
+  list, which includes every removed seller, so the Removed sellers list showed "Player 1234". Now rows of sellers in anyone's
+  `keeps` (pinned, noted, removed) stay, `/api/data` keeps carry the name (`[seller, pin, note, hide, name]`), and for names
+  already lost the page asks the userscript (`gc:names` with `data-gc-names` ids, up to 50 → `gc:named`,
+  `data-gc-names-result` {names, saved}): one Torn `basic` call each, sent to `POST /api/keep-names {names: [[id, name]]}`
+  (only the player's own kept sellers, only where the site has no name). Names in the list open the seller's profile.
 - **Item search (free, page only)**: the search box also finds items you bought (suggestions under it: "Items you bought",
   most bought first, names starting with what you typed first, or an item id), and Filters has an Items box doing the same.
   A picked item (`st.items`, remembered in `gc_filters.items`, counted in "Filters (N)", cleared by Clear all) shows only the

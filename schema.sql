@@ -1,7 +1,10 @@
--- Gilded Compass database (Cloudflare D1), schema v13. The Worker creates these by itself on first use and upgrades
+-- Gilded Compass database (Cloudflare D1), schema v14. The Worker creates these by itself on first use and upgrades
 -- older databases automatically (see MIGRATIONS in src/worker.js); this file is a copy for reference.
 -- synced_to: the newest log entry a device has finished reading and sending (the player's other devices start from there)
-CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0);
+-- premium_until: premium ends then (0 = none); last_seen: last opened the list (at most hourly)
+CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0);
+-- what the site owner changed in the owner dashboard
+CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT);
 CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, created INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_uid ON sessions(uid);
 -- one row per upload: data = JSON [[ts, seller, [[item, qty]], cost_each, cost_total, log id], ...]; tmax = newest ts in it

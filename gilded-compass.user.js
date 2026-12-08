@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.15
+// @version      0.5.16
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
 // @homepageURL  https://github.com/MysteryDryad/Gilded-Compass
@@ -50,7 +50,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.15'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.16'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -1070,6 +1070,24 @@
       if (res.missing && res.missing.length) res.text = missingText(res.missing, false).split('. ')[0] + '.'; // just what is missing
       de.setAttribute('data-gc-keycheck-result', JSON.stringify(res));
       document.dispatchEvent(new Event('gc:keychecked'));
+    });
+    // names of sellers you removed that the site no longer knows (data-gc-names = ids, up to 50): looked up with Torn's public
+    // player info (one call each, 6 at a time, within the per-minute limit) and sent to the site, which keeps them from then on
+    document.addEventListener('gc:names', async () => {
+      let ids = []; try { ids = JSON.parse(de.getAttribute('data-gc-names') || '[]').map(Number).filter(x => Number.isInteger(x) && x > 0).slice(0, 50); } catch (e) { /* none */ }
+      const names = [];
+      await paced(ids, async id => {
+        try { const nm = parseName(await tornOther(id, 'basic', parseName)); if (nm) names.push([id, nm]); }
+        catch (e) { if (e.rate || e.code === 2 || e.code === 16) throw e; } // (an account that's gone: no name, carry on)
+      }, true).catch(() => { /* what was found so far still goes */ });
+      let saved = false;
+      if (names.length && cfg.ready()) try {
+        let r = await siteCall('POST', '/api/keep-names', { names }, await token());
+        if (r.status === 401) { sset('token', ''); r = await siteCall('POST', '/api/keep-names', { names }, await signIn()); }
+        saved = r.status === 200;
+      } catch (e) { /* the page still shows them this time */ }
+      de.setAttribute('data-gc-names-result', JSON.stringify({ names, saved }));
+      document.dispatchEvent(new Event('gc:named'));
     });
     // the page signs in through this script (it holds your key): a fresh sign-in when the page's has expired
     document.addEventListener('gc:signin', async () => {
