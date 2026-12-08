@@ -718,7 +718,7 @@
     st.shown = PAGE; saveFilters(); render();
   });
   const phoneQ = window.matchMedia('(max-width: 700px)');
-  const setPh = () => { $('q').placeholder = phoneQ.matches ? 'Search' : 'Search a seller, id or note  ( / )'; };
+  const setPh = () => { $('q').placeholder = phoneQ.matches ? 'Search' : 'Search a seller, id, note or item  ( / )'; };
   setPh(); if (phoneQ.addEventListener) phoneQ.addEventListener('change', setPh);
   $('span').value = String(span);
   $('span').addEventListener('change', e => { span = Number(e.target.value); ls.set('span', span); refreshGlow(); });

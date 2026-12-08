@@ -103,6 +103,9 @@ header.brand { padding: 20px 0 10px; display: flex; align-items: center; gap: 14
 .sug .n { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .itembar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 10px; }
 .itembar[hidden] { display: none; }
+/* the picked items show once: in Filters (always open on a computer), or under the search box while Filters is closed (phones) */
+@media (min-width: 701px) { #itemBar { display: none; } }
+@media (max-width: 700px) { body.filters-open #itemBar { display: none; } }
 .itembar .lbl { margin: 0 2px 0 0; }
 .chip.ichip b { margin-left: 2px; }
 #sort { padding: 9px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); }
