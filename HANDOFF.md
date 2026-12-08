@@ -6,9 +6,10 @@ Our own design (not a copy of the original table): Compass cards, gold seals, it
 Tests: `node test.js` (no installs). All work and pushes go to `main`.
 
 ## Rules
-- **60 days of history for everyone** (`HISTORY_DAYS` in `src/worker.js`, `HISTORY_DAYS` in the userscript). Purchases older than that
-  are refused on upload and deleted daily; a seller not bought from in 60 days drops off the player's list (new sellers take their place)
-  and comes back with the next purchase. No per-player choice.
+- **60 days of history, 3 months (90 days) with ⭐ Premium** (`HISTORY_DAYS` / `PREMIUM_DAYS` in `src/worker.js`; the site
+  tells the userscript and the page `settings.lookback`, `lookbackFor(me)`). Purchases older than that are refused on upload
+  and deleted daily (premium players' older ones are kept 30 days after premium ends, `PREMIUM_GRACE`); a seller not bought
+  from in that range drops off the player's list (new sellers take their place) and comes back with the next purchase.
 - **Pinned sellers and sellers with a note are never dropped** (`keeps` table: `pin`, `note` flags; only the fact that a note
   exists is sent, the note text stays in the browser). Pinned sellers are shown first in every sort and in the "Open now" strip,
   and pins show on every device. A kept seller with no buys in the 60 days still gets a card ("No buys in the last 60 days…").
@@ -39,10 +40,33 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   no data. It shows: overview (players, new this week, active today/this week from `users.last_seen`, written at most hourly
   on `/api/data`; premium now; purchases stored and their size; sellers tracked, checked today, open), the players (search,
   sort, purchases, sellers, premium; +30 days, add or take off days, set an end date, a note, remove premium with two taps;
-  `users.premium_until`, `premium_note`), the busiest players today (the daily counters against `DAY_CAP`), premium settings
-  (`meta` `premium` = {trialDays: 14, daysPerXanax: 30}; not used yet: premium isn't live) and the owner's changes
-  (`admin_log`, kept a year). Premium has no effect yet; Xanax payment detection and the bazaar run come later. Decided:
-  a 14-day trial from install (everyone already here: from launch day), reminders, runs are premium.
+  the `premium` table since v15), Xanax payments (below), the busiest players today (the daily counters against `DAY_CAP`),
+  premium settings (`meta` `premium` = {trialDays, daysPerXanax}, both 14 by default) and the owner's changes (`admin_log`,
+  kept a year). A player who hasn't signed in yet can be given premium; it waits for them (their trial goes on top).
+- **⭐ Premium (schema v15, userscript 0.5.17)**: what it gives today: 3 months of purchase history instead of 60 days. Decided
+  for later: the bazaar run is premium.
+  - **Free 2-week trial, once per Torn account**: everyone already on the site got it when v15 went live (migration 15, on top
+    of any premium they had); everyone else gets it at their first sign-in (`login`). `premium.trial_at` = when; it is never
+    given twice, and the `premium` row survives "Delete my data".
+  - **Paying: 1 Xanax sent to the site owner in Torn = 14 days** (`daysPerXanax`, changeable in the dashboard; days add on top
+    of the time left). The owner's own userscript reads the owner's "Item receive" log (Torn's log type id looked up by title
+    in `torn/logtypes`, 4103) after each of the owner's syncs (`checkPayments`, only when `/api/me` says `owner: true`), from
+    `premium_launch` (or the last read, `payfrom` in shared storage) on, up to 1,000 entries a read, and sends them to
+    `POST /api/admin/payments` {entries: [{id, ts, sender, anonymous, items: [[id, qty]]}]} (or {entries: [], error} when the
+    read failed). The site counts each log id once (`payments` table), only Xanax (item 206), only after `premium_launch`;
+    other items are ignored. A known sender is credited at once (`credited`, days = qty × daysPerXanax, in `admin_log`);
+    an anonymous one is `attention`: the dashboard's "Xanax payments" card shows it with "Give to player id". Undo (two taps)
+    takes the days off again. Nobody else's script reads their log for this. Payments only count while the owner has Torn
+    open with the userscript (every 15 minutes, or a 🧭 tap); the owner's key needs `log` (the "Create the key for me" key has it).
+  - **On the page**: a ⭐ Trial / Premium · N days badge next to your name, ⚙ Settings › Premium (status, what you get, how
+    to pay with the owner's name and id from `/api/data` `premium`), and notices: welcome (trial on), 3 days or less left,
+    ended (for a week). Each OK hides that one notice (`gc_premDismiss`).
+  - **Range changes**: when premium starts the userscript reads the older stretch (60 to 90 days) on its next sync; when it
+    ends the page and the seller lists go back to 60 days and the daily cleanup keeps the older purchases 30 more days. If the
+    range grows again later (0.5.17: `state.lookback`), the script reads the extra stretch again, since the cleanup may have
+    dropped it (the site skips purchases it already has).
+  - **Database cost**: premium players keep about half as much again (90 days instead of 60); the cleanup needs one more
+    look-up per player. Unlimited history was not chosen because storage would only ever grow.
 - **Removed sellers keep their names (0.5.16)**: the daily cleanup used to delete the status row of a seller on nobody's
   list, which includes every removed seller, so the Removed sellers list showed "Player 1234". Now rows of sellers in anyone's
   `keeps` (pinned, noted, removed) stay, `/api/data` keeps carry the name (`[seller, pin, note, hide, name]`), and for names
@@ -244,7 +268,7 @@ History: on the free plan (100,000 writes / 5,000,000 reads a day) the old minut
 - **Top 100 worked out by the page** (`POST /api/tops`, only the differences are written; `tops` table). No server ranking.
 - **Bazaar checks** (by the userscripts): a seller's row written only when its answer changed, a name found with the first
   check goes in the same row write. v5 dropped the old cron's indexes (`status_kind`, `tops_seller`), one written row less per change.
-- **60 days for everyone** (schema v6): each bundle stores its newest purchase time (`pbatches.tmax`). Once a day (the hourly cron,
+- **60 days (90 with premium)** (schema v6; v15): each bundle stores its newest purchase time (`pbatches.tmax`). Once a day (the hourly cron,
   first run of each UTC day, marker `meta.pruned`) the Worker deletes bundles whose newest purchase is older than 60 days, rebuilds each
   player's `usets` from the purchases inside the 60 days plus their pinned/noted `keeps`, minus removed ones (`LIST_CTE`; players with
   nothing left are removed), and deletes `tops` and
@@ -268,6 +292,13 @@ Upgrade v4 → v5 tested on a database made by the old code (indexes dropped, si
 Pins (Playwright): a pin moves the card to the top and shows on another device; after every purchase is aged past 60 days and the
 cleanup runs, only the pinned and the noted seller stay (with their status rows); a note kept on the device for a seller that had
 already dropped off brings it back; an unpinned seller stays on screen until the next reload, then is gone.
+Premium (v14 → v15 on a database made by the live v14 Worker, and Playwright): launch trial for players already there, trial
+once for a new player (also after Delete my data), 90 days vs 60 on upload and in `/api/me`, the cleanup keeping a lapsed premium
+player's older purchases 30 days, payments counted once (Xanax only, after launch, anonymous needs the owner), undo and give,
+another player can't send payments, a saved old default of 30 days per Xanax becoming 14; in the browser: the owner's script
+reading the Item receive log and crediting the sender, badge, notices (welcome, 2 days left, ended), Settings › Premium, the
+dashboard's payments card with the security policy on, the list going back to 60 days, and the older stretch read again when
+premium comes back.
 
 ## The page and the userscript
 - The userscript also runs on the Gilded Compass page (second `@match`), with no button there. It marks the page with

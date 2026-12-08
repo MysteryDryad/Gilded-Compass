@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.16
+// @version      0.5.17
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
+// @antifeature  payment Premium (3 months of history instead of 60 days) after a free 2-week trial: sent as a Xanax to the site owner in Torn
 // @homepageURL  https://github.com/MysteryDryad/Gilded-Compass
 // @supportURL   https://github.com/MysteryDryad/Gilded-Compass/issues
 // @match        https://www.torn.com/*
@@ -42,6 +43,8 @@
  *   Gilded Compass page itself. It is sent to api.torn.com, and to the Gilded Compass site when you sign in, to confirm who
  *   you are (the site does not store it). A sign-in lasts 180 days, or until you sign out or delete your data. In Torn PDA
  *   it can use PDA's key.
+ * - Premium (free 2-week trial for everyone, then a Xanax sent to the site owner in Torn): 3 months of history instead of 60
+ *   days. On the site owner's own account only, this script also reads the owner's "Item receive" log to see who sent one.
  */
 (function () {
   'use strict';
@@ -50,7 +53,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.16'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.17'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -59,7 +62,7 @@
 
   // Torn PDA keeps each website's storage apart, but its PDA_storage is shared by every page this script runs on
   // (as in Arbitrage). The few things the Gilded Compass page also needs are kept there too.
-  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock'];
+  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock', 'payfrom'];
   const pda = () => (typeof PDA_storage !== 'undefined' && PDA_storage && typeof PDA_storage.get === 'function' ? PDA_storage : null);
   const cache = {};
   async function loadShared() {
@@ -423,7 +426,11 @@
       mergeShared(); // carry on from where another page (e.g. the Gilded Compass page in PDA) got to
       const site = await siteMe();
       const days = Number(site && site.settings && site.settings.lookback) || HISTORY_DAYS;
-      const start = Math.floor(Date.now() / 1000) - days * 86400; // how far back to look (the site keeps 60 days)
+      const start = Math.floor(Date.now() / 1000) - days * 86400; // how far back to look (the site keeps 60 days, 3 months with premium)
+      // The range grew again (premium back after it ended): the site may have dropped what was read back then, so read the extra stretch again
+      // (the site skips any purchase it already has).
+      if (state.lookback && days > state.lookback && state.oldest != null) state.oldest = Math.max(state.oldest, Math.floor(Date.now() / 1000) - state.lookback * 86400);
+      state.lookback = days;
       if (state.lastSync && state.oldest == null) state.oldest = 0; // earlier versions always read everything
       // Self-repair: if the site holds none of your purchases (for example after "Delete my data"), read the log again.
       if (state.lastSync && !state.resume && !Object.keys(state.pending).length && site && site.purchases === 0) { state.lastSync = 0; state.oldest = null; save(); }
@@ -453,6 +460,7 @@
       // everything up to here is read and sent: your other devices can start from here
       if (state.lastSync > ((site && site.syncedTo) || 0) && !state.resume && !Object.keys(state.pending).length) reportSynced(state.lastSync);
       itemsIfDue();
+      if (site && site.owner) checkPayments(site); // (the site owner's account only)
       if (added) sellersCache = null; // new sellers: fetch the list again before the next checks
       setBtn('ok', added ? `Sent ${added} new purchase${added === 1 ? '' : 's'}` : 'Up to date');
       return { added, sellers: [...new Set(sellers)] };
@@ -804,6 +812,47 @@
     allJob = null;
     takeLock(true); // done: your other devices can check now
     tell([], true, error);
+  }
+  // Premium payments, on the site owner's account only (the site says so in /api/me): the owner's "Item receive" log (Torn log
+  // type 4103) since premium launched is read and sent to the site, which adds premium to whoever sent a Xanax (each log entry
+  // counts once). Nothing is read on anyone else's account.
+  let paying = false;
+  async function checkPayments(site) {
+    if (paying) return;
+    paying = true;
+    const from = Math.max(Number(site.premiumLaunch) || 0, Number(sget('payfrom', 0)) || 0);
+    const send = async body => {
+      let r = await siteCall('POST', '/api/admin/payments', body, await token());
+      if (r.status === 401) { sset('token', ''); r = await siteCall('POST', '/api/admin/payments', body, await signIn()); }
+      return r;
+    };
+    try {
+      if (!from) return;
+      if (!state.payType) { // Torn's id for "Item receive" log entries (4103), looked up once
+        const t = logTypeList(await apiPatient('torn/logtypes')).find(x => /^item receive$/i.test(String(x.title || '').trim()));
+        state.payType = Number(t && t.id) || 4103; save();
+      }
+      const entries = [];
+      let to = null, newest = from;
+      for (let page = 0; page < 10; page++) {
+        const params = { log: state.payType, limit: 100, sort: 'desc', from };
+        if (to) params.to = to;
+        const arr = normalizeLog((await apiPatient('user/log', params)).log);
+        for (const e of arr) {
+          const d = e.data || {}, ts = Number(e.timestamp) || 0;
+          if (e.details && e.details.id && Number(e.details.id) !== state.payType) continue; // only "Item receive"
+          if (ts > newest) newest = ts;
+          entries.push({ id: String(e.id), ts, sender: Number(d.sender || d.from) || null, anonymous: !!d.anonymous,
+            items: (Array.isArray(d.items) ? d.items : []).map(it => [Number(it && it.id), Number(it && (it.qty != null ? it.qty : it.quantity)) || 0]) });
+        }
+        if (arr.length < 100) break;
+        to = Math.min(...arr.map(e => Number(e.timestamp) || Infinity)); // the next, older page (an entry at the edge counts once)
+      }
+      const r = await send({ entries });
+      if (r.status === 200) sset('payfrom', newest);
+    } catch (e) {
+      try { await send({ entries: [], error: hideKey(e.message || e) }); } catch (e2) { /* told next time */ }
+    } finally { paying = false; }
   }
   // Torn's item list (names and types for the filters), weekly, for your page. Skipped if your key can't read it.
   async function itemsIfDue() {

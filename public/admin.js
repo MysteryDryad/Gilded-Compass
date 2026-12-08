@@ -92,12 +92,12 @@
         <div class="adm-tools"><input id="admQ" type="search" placeholder="Search a name or player id" autocomplete="off" aria-label="Search players">
           <select id="admSort" aria-label="Sort players"><option value="seen">Last seen</option><option value="joined">Newest</option><option value="purchases">Most purchases</option><option value="premium">Premium</option><option value="name">Name A–Z</option></select></div>
         <div id="admPlayers"></div><button class="adm-btn adm-more" id="admMore" type="button" hidden>Show more</button></div>
+      <div class="adm-card"><h3>Xanax payments</h3><p id="admRead"></p><div id="admPay"></div></div>
       <div class="adm-card"><h3>Busiest today</h3><div id="admBusy"></div></div>
       <div class="adm-card"><h3>Premium settings</h3>
-        <p>Premium isn't live yet (the bazaar run comes first). These are used when it launches: every player gets the trial once (new players from when they install, everyone already here from launch day), and each Xanax adds the days below.</p>
+        <p>Every player gets the free trial once (new players when they first sign in; everyone who was here at launch got it then). Each Xanax sent to you adds the days below, on top of what they have. A change applies to trials and Xanax from now on.</p>
         <div class="adm-set"><label>Free trial <input id="admTrial" type="number" min="0" max="60"> days</label>
-          <label>1 Xanax = <input id="admXan" type="number" min="1" max="365"> days</label><button class="adm-btn gold" id="admSave" type="button">Save</button></div>
-        <p>Xanax payments will be listed here once payment detection is built. Until then, add premium by hand in Players (gifts, giveaways, fixes).</p></div>
+          <label>1 Xanax = <input id="admXan" type="number" min="1" max="365"> days</label><button class="adm-btn gold" id="admSave" type="button">Save</button></div></div>
       <div class="adm-card"><h3>Your changes</h3><div id="admLog"></div></div>
     </div>`;
     document.body.appendChild(root);
@@ -117,7 +117,7 @@
     const card = (k, v, s) => `<div class="adm-stat"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${s}</div></div>`;
     $a('admCards').innerHTML = card('Players', fmt(P.players), `${fmt(P.new7)} new this week`)
       + card('Active', fmt(P.today), `today · ${fmt(P.week)} this week`)
-      + card('Premium', fmt(P.premium), 'active now')
+      + card('Premium', fmt(P.premium), `active now · ${fmt(P.paid)} paid · ${fmt(P.xanaxWeek)} Xanax this week`)
       + card('Purchases stored', fmt(D.purchases), `${n(D.bundles, 'upload')} · ${mb(D.bytes)}`)
       + card('Sellers tracked', fmt(S.sellers), `${fmt(S.checkedToday)} checked today · ${fmt(S.open)} open`);
     const C = o.caps || {};
@@ -133,13 +133,14 @@
     const qs = new URLSearchParams({ q: st.q, sort: st.sort, offset: String(st.offset) });
     const j = await call('/api/admin/players?' + qs).catch(e => { msg(e.message, true); return null; });
     if (!j) return;
-    st.now = j.now; st.total = j.total; st.rows = st.rows.concat(j.rows); st.offset = st.rows.length;
+    st.now = j.now; st.total = j.total; st.trialDays = j.trialDays || 14; st.rows = st.rows.concat(j.rows); st.offset = st.rows.length;
     renderPlayers();
   }
   function premText(r) {
     if (!(r.premium_until > st.now)) return '<span class="adm-prem">No premium</span>';
-    const left = Math.ceil((r.premium_until - st.now) / 86400);
-    return `<span class="adm-prem on" title="Until ${esc(dayText(r.premium_until))}">Premium · ${left} day${left === 1 ? '' : 's'} left</span>`;
+    const left = Math.ceil((r.premium_until - st.now) / 86400), trial = r.trial_at && r.premium_until <= r.trial_at + st.trialDays * 86400 + 60;
+    return `<span class="adm-prem on" title="Until ${esc(dayText(r.premium_until))}">${trial ? 'Trial' : 'Premium'} · ${left} day${left === 1 ? '' : 's'} left</span>`
+      + (r.xanax ? ` <span class="m">${fmt(r.xanax)} Xanax</span>` : '');
   }
   function renderPlayers() {
     $a('admPlayers').innerHTML = st.rows.length ? st.rows.map(r => `<div class="adm-row" data-uid="${Number(r.uid)}">
@@ -165,6 +166,27 @@
     </div>`;
   }
 
+  async function loadPayments() {
+    const j = await call('/api/admin/payments');
+    const r = j.read;
+    $a('admRead').innerHTML = !r ? 'Not read yet. Your 🧭 userscript reads your "Item receive" log after each sync on Torn (every 15 minutes while Torn is open, or when you tap 🧭), and only Xanax received since premium launched (' + esc(dayText(j.launch)) + ') count.'
+      : r.error ? `<b style="color:var(--red)">Last try ${esc(ago(r.at, j.now))} failed:</b> ${esc(r.error)} (your key needs log access; "Create the key for me" makes one that has it).`
+      : `Your log was last read ${esc(ago(r.at, j.now))}. Each Xanax adds ${fmt(j.daysPerXanax)} days to the sender's premium; other items are ignored.`;
+    const stat = p => p.status === 'credited' ? `<span class="adm-prem on">+${fmt(p.days)} days</span>` : p.status === 'undone' ? '<span class="adm-prem">Undone</span>' : '<span class="adm-prem" style="color:var(--red)">Needs you</span>';
+    $a('admPay').innerHTML = j.rows.length ? j.rows.map(p => `<div class="adm-row" data-log="${esc(p.log_id)}">
+        <span class="m">${esc(timeText(p.t))}</span>
+        <span class="p"><b>${fmt(p.qty)} Xanax</b> from ${p.sender ? who(p.sender_name, p.sender) : '<i>an anonymous sender</i>'}${p.uid && p.uid !== p.sender ? ' → given to ' + who(p.uid_name, p.uid) : ''}</span>
+        ${stat(p)}
+        ${p.status === 'credited' ? '<button class="adm-btn danger" data-act="undo" type="button">Undo</button>' : ''}
+        ${p.status !== 'credited' ? '<span class="adm-edit" style="flex-basis:auto;padding:4px 8px"><label>Give to player id <input type="number" data-f="to" min="1" style="width:110px"></label><button class="adm-btn gold" data-act="give" type="button">Give</button></span>' : ''}
+      </div>`).join('')
+      : '<div class="adm-empty">No Xanax received since premium launched.</div>';
+  }
+  async function payment(log, body) {
+    msg('Saving…');
+    try { await call('/api/admin/payment', Object.assign({ log_id: log }, body)); msg('Saved.'); await Promise.all([loadPayments(), loadPlayers(false), loadOverview(), loadLog()]); }
+    catch (e) { msg(e.message, true); }
+  }
   async function loadLog() {
     const j = await call('/api/admin/log');
     $a('admLog').innerHTML = j.rows.length ? j.rows.map(r => `<div class="adm-row"><span class="m">${esc(timeText(r.t))}</span>
@@ -186,7 +208,12 @@
   let armT = null;
   function onClick(e) {
     const b = e.target.closest('[data-act]'); if (!b) return;
-    const act = b.dataset.act, row = b.closest('[data-uid]'), uid = row ? Number(row.dataset.uid) : 0;
+    const act = b.dataset.act, row = b.closest('[data-uid]'), uid = row ? Number(row.dataset.uid) : 0, pay = b.closest('[data-log]');
+    if (pay && act === 'undo') { // two taps
+      if (!b.classList.contains('armed')) { b.classList.add('armed'); b.textContent = 'Tap again to undo'; clearTimeout(armT); armT = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Undo'; }, 4000); return; }
+      return payment(pay.dataset.log, { action: 'undo' });
+    }
+    if (pay && act === 'give') { const to = Math.trunc(Number(pay.querySelector('[data-f="to"]').value)); if (!(to > 0)) return msg('Type the player id to give it to.', true); return payment(pay.dataset.log, { action: 'credit', uid: to }); }
     const f = name => row && row.querySelector(`[data-f="${name}"]`);
     if (act === 'close') return close();
     if (act === 'refresh') return loadAll();
@@ -212,7 +239,7 @@
 
   async function loadAll() {
     msg('Loading…');
-    try { await Promise.all([loadOverview(), loadPlayers(false), loadLog()]); msg(''); }
+    try { await Promise.all([loadOverview(), loadPlayers(false), loadPayments(), loadLog()]); msg(''); }
     catch (e) { msg(e.message, true); }
   }
   function open() { build(); root.hidden = false; document.body.classList.add('in-admin'); root.scrollTop = 0; loadAll(); }

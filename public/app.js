@@ -35,7 +35,7 @@
   let span = ls.get('span', 3600);
 
   const EMPTY = { sellers: [], purchases: 0, first: 0, last: 0, lastUpload: 0 };
-  let RAW = [], ITEMS = {}, SETTINGS = { lookback: 60 }, ME = null; // as sent by the site; the list is worked out from these
+  let RAW = [], ITEMS = {}, SETTINGS = { lookback: 60 }, ME = null, PREMIUM = null; // as sent by the site; the list is worked out from these
   let LAST = 0; // the last purchase bundle this page has, so later fetches bring only new ones
   let KEEPS = new Map(); // id -> { pin, note }: pinned sellers and ones with a note (as the site knows it) stay on your list for good
   const pinned = id => !!(KEEPS.get(id) || {}).pin;
@@ -175,7 +175,7 @@
         <div class="ctm"><button class="rmbtn" data-rm="${id}" title="Remove from your list" aria-label="Remove ${esc(nm || 'player ' + id)} from your list"><i></i></button></div>
         <div class="ctr">${seal(id)}</div>
       </div>
-      ${none ? `<div class="icons"><span class="kept">No buys in the last 60 days. Kept on your list because ${why}.</span></div>` : `<div class="icons">${types}${ones}</div>
+      ${none ? `<div class="icons"><span class="kept">No buys in the last ${LOOKBACK_LABEL[SETTINGS.lookback] || SETTINGS.lookback + ' days'}. Kept on your list because ${why}.</span></div>` : `<div class="icons">${types}${ones}</div>
       <div class="stats"><span><b>${fmt(x.v[0])}</b>buys</span><span><b>${fmt(x.v[1])}</b>items</span><span class="spent" title="$${fmt(x.v[2])}"><b>${money(x.v[2])}</b></span></div>
       <div class="meter"><i style="width:${maxP ? Math.max(3, Math.round(100 * x.v[0] / maxP)) : 0}%"></i></div>`}
       <div class="cf"><span class="visit">${v ? '✓ visited ' + agoMs(v) : ''}</span><span class="cfb"><button class="pinbtn" data-pin="${id}" aria-pressed="${pin}" title="${pin ? 'Unpin' : 'Pin: show first, and keep on your list for good'}">${pin ? '📌 Pinned' : '📌 Pin'}</button><button class="notebtn" data-note="${id}">${note ? '✎ edit note' : '✎ add note'}</button></span></div>
@@ -345,10 +345,42 @@
     if (siteErr) n.push(siteErr);
     if (keyErr) n.push(keyErr);
     if (old) n.push(`Your 🧭 userscript (version ${usVersion()}) is too old to check bazaars. Update it from Greasy Fork (Tampermonkey: Dashboard › "Check for userscript updates"; Torn PDA updates it on its own).`);
-    $('notices').innerHTML = n.map(t => `<div class="notice">${esc(t)}</div>`).join('');
+    $('notices').innerHTML = n.map(t => `<div class="notice">${esc(t)}</div>`).join('') + premNotice();
     $('footer').textContent = (lastUpload ? `Purchases last synced ${ago(lastUpload)} by the 🧭 userscript` : 'No purchases synced yet')
       + (removedCount() ? ` · ${fmt(removedCount())} removed (⚙ Settings to restore)` : '');
   }
+  // ---------- ⭐ Premium: a free 2-week trial for everyone, then a Xanax sent to the site owner in Torn adds days ----------
+  const premNow = () => Date.now() / 1000 + skew;
+  const premOn = () => !!(PREMIUM && PREMIUM.until > premNow());
+  const premTrial = () => premOn() && PREMIUM.trialEnds && PREMIUM.until <= PREMIUM.trialEnds + 60; // (only the free trial so far)
+  const premLeft = () => Math.max(0, Math.ceil((PREMIUM.until - premNow()) / 86400));
+  const daysText = n => `${n} day${n === 1 ? '' : 's'}`;
+  const ownerText = () => PREMIUM ? `<b>${esc(PREMIUM.ownerName || 'the site owner')}</b> [${Number(PREMIUM.ownerId) || ''}]` : 'the site owner';
+  function premBadge() {
+    if (!PREMIUM) return '';
+    return premOn() ? `<span class="prembadge" title="${premTrial() ? 'Free trial' : 'Premium'} until ${esc(new Date(PREMIUM.until * 1000).toLocaleDateString())}">⭐ ${premTrial() ? 'Trial' : 'Premium'} · ${daysText(premLeft())}</span>` : '';
+  }
+  function renderPremium() {
+    const box = $('svPremium'); if (!box || !PREMIUM) return;
+    const until = new Date(PREMIUM.until * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+    const status = premOn() ? `⭐ ${premTrial() ? 'Free trial' : 'Premium'} · ${daysText(premLeft())} left (until ${esc(until)})`
+      : PREMIUM.until ? `No premium (it ended ${esc(until)})` : 'No premium';
+    box.innerHTML = `<h3>⭐ Premium</h3><p class="premst">${status}</p>
+      <p><b>What you get:</b> ${PREMIUM.days ? Math.round(PREMIUM.days / 30) : 3} months of purchase history instead of ${PREMIUM.freeDays || 60} days. Your 🧭 userscript fills in the older purchases on its next sync. More premium features are on the way.</p>
+      <p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} (Items › Xanax › Send). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn.</p>
+      ${!premOn() && PREMIUM.until ? `<p>Your older purchases are kept for 30 days after premium ends, in case you come back.</p>` : ''}`;
+  }
+  function premNotice() {
+    if (!PREMIUM || !ME) return '';
+    const left = PREMIUM.until - premNow();
+    let key = '', text = '';
+    if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases. See ⚙ Settings › Premium.`; }
+    else if (premOn() && left <= 3 * 86400) { key = 'soon:' + PREMIUM.until; text = `⭐ Your ${premTrial() ? 'free trial' : 'premium'} ends in <b>${daysText(premLeft())}</b>. To keep 3 months of history, send 1 Xanax to ${ownerText()} in Torn (each adds ${daysText(PREMIUM.daysPerXanax || 14)}).`; }
+    else if (!premOn() && PREMIUM.until && premNow() - PREMIUM.until < 7 * 86400) { key = 'ended:' + PREMIUM.until; text = `⭐ Your premium ended. Your list shows the last 60 days again; older purchases are kept 30 days in case you come back. Send 1 Xanax to ${ownerText()} to restart it.`; }
+    if (!key || ls.get('premDismiss', '') === key) return '';
+    return `<div class="notice prem"><span>${text}</span><button class="btn small" type="button" data-premok="${esc(key)}">OK</button></div>`;
+  }
+  $('notices').addEventListener('click', e => { const b = e.target.closest('[data-premok]'); if (!b) return; ls.set('premDismiss', b.dataset.premok); renderStatus(); });
   // Status changes: update seals and names in place; only re-render when filters or sorting depend on them.
   function patchCards(changed) {
     // re-render when the list itself changes: a seller now without a bazaar leaves it, and one that has a bazaar again (or was
@@ -401,7 +433,9 @@
     if (d._status !== 200 || !Array.isArray(d.purchases)) throw new Error(typeof d.error === 'string' ? d.error : 'The site answered HTTP ' + d._status);
     ME = d.me || null;
     ownerButton(!!(ME && ME.owner));
-    if (ME) { const who = `<b>${esc(ME.name || 'player')}</b> [${Number(ME.uid) || ''}]`; $('whoName').innerHTML = who; $('svWho').innerHTML = who; }
+    PREMIUM = d.premium || null;
+    if (ME) { const who = `<b>${esc(ME.name || 'player')}</b> [${Number(ME.uid) || ''}]`; $('whoName').innerHTML = who + premBadge(); $('svWho').innerHTML = who; }
+    if (document.body.classList.contains('in-settings')) renderPremium();
     if (!(more && LAST)) { RAW = []; SEEN = new Set(); }
     for (const p of d.purchases || []) { // [ts, seller, items, cost_each, cost_total, log id]
       const id = p[5];
@@ -442,7 +476,7 @@
     const range = days ? ` (last ${LOOKBACK_LABEL[days]})` : '';
     $('tagline').textContent = DATA.purchases ? `${fmt(DATA.purchases)} bazaar purchases since ${day(DATA.first)}${range}` : 'Every bazaar you buy from';
   }
-  const LOOKBACK_LABEL = { 30: '30 days', 60: '60 days', 90: '90 days', 180: '6 months', 365: 'year', 0: 'all' };
+  const LOOKBACK_LABEL = { 30: '30 days', 60: '60 days', 90: '3 months', 180: '6 months', 365: 'year', 0: 'all' };
   async function poll() {
     try {
       polledAt = Date.now();
@@ -927,7 +961,7 @@
         + (ck ? ` Last check ${esc(agoMs(ck))}.` : '') + (ke ? ` <b>${esc(ke)}</b>` : '');
     $('resetPosRow').hidden = !v;
     $('usMsg').textContent = ''; $('debugMsg').textContent = '';
-    renderRemoved();
+    renderRemoved(); renderPremium();
   }
   $('resetPos').addEventListener('click', () => {
     document.dispatchEvent(new Event('gc:resetpos'));

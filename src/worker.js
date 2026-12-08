@@ -11,9 +11,15 @@ import { statusChanged, validIds, validBuy, validResult, newToken, sha256hex, be
 
 const SCHEMA = [
   // synced_to: the newest log entry a device has finished reading and sending (other devices start from there)
-  // premium_until: premium ends then (0 = none; set by the owner, later also by Xanax payments); last_seen: last opened the
-  // list (written at most once an hour)
+  // last_seen: last opened the list (written at most once an hour). premium_until / premium_note: unused since v15 (the
+  // premium table)
   'CREATE TABLE IF NOT EXISTS users (uid INTEGER PRIMARY KEY, name TEXT, created INTEGER NOT NULL, last_upload INTEGER NOT NULL DEFAULT 0, synced_to INTEGER NOT NULL DEFAULT 0, premium_until INTEGER NOT NULL DEFAULT 0, premium_note TEXT, last_seen INTEGER NOT NULL DEFAULT 0)',
+  // premium per player: until = premium ends then; trial_at = when they got the free trial (once per Torn account). Kept when a
+  // player deletes their data, so they keep time they paid for and don't get a second trial.
+  'CREATE TABLE IF NOT EXISTS premium (uid INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, note TEXT, trial_at INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0)',
+  // Xanax sent to the site owner, read from the owner's "Item receive" log by the owner's userscript: one row per log entry
+  // (status: credited, undone, needs attention = anonymous / no sender); `at` = when the site took it in
+  'CREATE TABLE IF NOT EXISTS payments (log_id TEXT PRIMARY KEY, t INTEGER NOT NULL, sender INTEGER, qty INTEGER NOT NULL DEFAULT 0, days INTEGER NOT NULL DEFAULT 0, uid INTEGER, status TEXT NOT NULL, at INTEGER NOT NULL)',
   // what the site owner changed in the owner dashboard (who, for whom, what)
   'CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT)',
   'CREATE TABLE IF NOT EXISTS sessions (hash TEXT PRIMARY KEY, uid INTEGER NOT NULL, created INTEGER NOT NULL)',
@@ -34,7 +40,8 @@ const SCHEMA = [
   // per player and seller: pinned / has a note (only that a note exists; the text stays on their device) = never dropped;
   // hide = when the player removed it (0 = not removed): off their list until they buy from it again or restore it
   'CREATE TABLE IF NOT EXISTS keeps (uid INTEGER NOT NULL, seller INTEGER NOT NULL, pin INTEGER NOT NULL DEFAULT 0, note INTEGER NOT NULL DEFAULT 0, hide INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (uid, seller)) WITHOUT ROWID',
-  "INSERT OR IGNORE INTO meta (k, v) VALUES ('schemaV', '14')"
+  "INSERT OR IGNORE INTO meta (k, v) VALUES ('schemaV', '15')",
+  "INSERT OR IGNORE INTO meta (k, v) VALUES ('premium_launch', CAST(strftime('%s','now') AS TEXT))"
 ];
 const FATAL_CODES = new Set([1, 2, 10, 13, 16, 18]); // key missing, wrong, owner jailed, inactive, too low, paused
 const SESSION_DAYS = 180;
@@ -49,7 +56,11 @@ const HIDDEN = '(SELECT seller FROM keeps WHERE uid = ?1 AND hide > 0)'; // the 
 // Everyone's list covers the last 60 days of bazaar purchases: older purchases are refused and deleted, and a seller not
 // bought from in 60 days drops off (new sellers take their place). Keeps the database small.
 const HISTORY_DAYS = 60;
+const PREMIUM_DAYS = 90; // premium: 3 months
+const PREMIUM_GRACE = 30 * 86400; // after premium ends, the older purchases are kept this long (in case they renew)
 const historyStart = () => now() - HISTORY_DAYS * 86400;
+const lookbackFor = me => (me && me.premiumUntil > now() ? PREMIUM_DAYS : HISTORY_DAYS);
+const startFor = me => now() - lookbackFor(me) * 86400;
 const now = () => Math.floor(Date.now() / 1000);
 const HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: HEADERS });
@@ -78,7 +89,7 @@ async function withSchema(env, fn) {
 // v11: users.synced_to (one "last synced" point for all of a player's devices).
 // v12: every seller marked "no bazaar" or "no such player" goes back to "not checked yet" (some were marked wrongly), and is
 // checked again the next time it is shown.
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 const MIGRATIONS = {
   2: ['CREATE INDEX IF NOT EXISTS status_kind ON status(kind)', 'DROP INDEX IF EXISTS status_kind_t', 'DROP INDEX IF EXISTS status_name'],
   3: ['ALTER TABLE status ADD COLUMN u INTEGER NOT NULL DEFAULT 0', 'UPDATE status SET u = MAX(t, name_t) WHERE u = 0 AND (t > 0 OR name_t > 0)',
@@ -108,7 +119,18 @@ const MIGRATIONS = {
   13: [`ALTER TABLE status ADD COLUMN neg TEXT NOT NULL DEFAULT '[]'`, `UPDATE status SET neg = '["*"]' WHERE has_bazaar = 0 OR missing > 0`],
   14: ['ALTER TABLE users ADD COLUMN premium_until INTEGER NOT NULL DEFAULT 0', 'ALTER TABLE users ADD COLUMN premium_note TEXT',
     'ALTER TABLE users ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0',
-    'CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT)']
+    'CREATE TABLE IF NOT EXISTS admin_log (id INTEGER PRIMARY KEY, t INTEGER NOT NULL, actor INTEGER NOT NULL, target INTEGER, action TEXT NOT NULL, detail TEXT)'],
+  // premium goes live: its own table (premium the owner gave by hand moves over), and every player already here gets the
+  // free trial from today (on top of any premium they have); Xanax count from now on (premium_launch)
+  15: ['CREATE TABLE IF NOT EXISTS premium (uid INTEGER PRIMARY KEY, until INTEGER NOT NULL DEFAULT 0, note TEXT, trial_at INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0)',
+    'CREATE TABLE IF NOT EXISTS payments (log_id TEXT PRIMARY KEY, t INTEGER NOT NULL, sender INTEGER, qty INTEGER NOT NULL DEFAULT 0, days INTEGER NOT NULL DEFAULT 0, uid INTEGER, status TEXT NOT NULL, at INTEGER NOT NULL)',
+    `INSERT OR IGNORE INTO premium (uid, until, note, updated) SELECT uid, premium_until, premium_note, CAST(strftime('%s','now') AS INTEGER) FROM users WHERE premium_until > 0 OR premium_note IS NOT NULL`,
+    `INSERT INTO premium (uid, until, trial_at, updated) SELECT uid, CAST(strftime('%s','now') AS INTEGER) + 86400 * COALESCE((SELECT json_extract(v, '$.trialDays') FROM meta WHERE k = 'premium'), 14), CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER) FROM users WHERE true
+      ON CONFLICT(uid) DO UPDATE SET until = MAX(premium.until, excluded.trial_at) + (excluded.until - excluded.trial_at), trial_at = excluded.trial_at, updated = excluded.updated
+      WHERE premium.trial_at = 0`,
+    "INSERT OR REPLACE INTO meta (k, v) VALUES ('premium_launch', CAST(strftime('%s','now') AS TEXT))",
+    // 1 Xanax = 2 weeks: a dashboard Save before launch kept the old default (30); any other number chosen stays
+    "UPDATE meta SET v = json_set(v, '$.daysPerXanax', 14) WHERE k = 'premium' AND json_valid(v) AND json_extract(v, '$.daysPerXanax') = 30"]
 };
 // A negative answer ("no bazaar", "account gone", "private") not confirmed by this player's own key is shown to them as "not
 // checked yet": SQL for a status row `s` and the player ?1, and the same in JS.
@@ -201,37 +223,41 @@ async function cron(env) {
 // A bundle is dropped when its newest purchase is old; a bundle that straddles the line stays until then (the page and the
 // seller lists only count the purchases inside the 60 days).
 const LIST_CTE = `WITH x AS (
-    SELECT b.uid AS uid, json_extract(p.value, '$[1]') AS s FROM pbatches b, json_each(b.data) p WHERE json_extract(p.value, '$[0]') >= ?1
+    SELECT b.uid AS uid, json_extract(p.value, '$[1]') AS s FROM pbatches b, json_each(b.data) p
+      WHERE json_extract(p.value, '$[0]') >= (CASE WHEN EXISTS (SELECT 1 FROM premium pr WHERE pr.uid = b.uid AND pr.until > ?3) THEN ?2 ELSE ?1 END)
     UNION ALL SELECT uid, seller FROM keeps WHERE pin = 1 OR note = 1),
   y AS (SELECT uid, json_group_array(DISTINCT s) AS s FROM x
     WHERE NOT EXISTS (SELECT 1 FROM keeps k WHERE k.uid = x.uid AND k.seller = x.s AND k.hide > 0) GROUP BY uid)`;
 async function prune(env) {
   const day = new Date().toISOString().slice(0, 10);
   if (firstV(await metaGet(env, 'pruned').run()) === day) return;
-  const start = historyStart();
+  const t = now(), start = historyStart(), start90 = t - PREMIUM_DAYS * 86400;
   const r = await env.DB.batch([
-    env.DB.prepare('DELETE FROM pbatches WHERE tmax < ?1').bind(start),
-    // each player's seller list: sellers with a purchase in the last 60 days, plus the ones they pinned or wrote a note for,
-    // minus the ones they removed
-    env.DB.prepare(`${LIST_CTE} UPDATE usets SET sellers = y.s FROM y WHERE usets.uid = y.uid`).bind(start),
-    env.DB.prepare(`${LIST_CTE} DELETE FROM usets WHERE uid NOT IN (SELECT uid FROM y)`).bind(start),
+    // purchases older than 60 days; with premium (or premium that ended less than 30 days ago) older than 90 days
+    env.DB.prepare('DELETE FROM pbatches WHERE tmax < ?1 AND uid NOT IN (SELECT uid FROM premium WHERE until > ?2)').bind(start, t - PREMIUM_GRACE),
+    // each player's seller list: sellers with a purchase in their range (60 days, 90 with premium), plus the ones they pinned
+    // or wrote a note for, minus the ones they removed
+    env.DB.prepare(`${LIST_CTE} UPDATE usets SET sellers = y.s FROM y WHERE usets.uid = y.uid`).bind(start, start90, t),
+    env.DB.prepare(`${LIST_CTE} DELETE FROM usets WHERE uid NOT IN (SELECT uid FROM y)`).bind(start, start90, t),
     env.DB.prepare('DELETE FROM tops WHERE NOT EXISTS (SELECT 1 FROM usets u, json_each(u.sellers) j WHERE u.uid = tops.uid AND j.value = tops.seller)'),
     // (a seller someone pinned, wrote a note for or removed keeps its row, so its name stays: removed sellers are on nobody's list)
     env.DB.prepare('DELETE FROM status WHERE id NOT IN (SELECT j.value FROM usets u, json_each(u.sellers) j) AND id NOT IN (SELECT seller FROM keeps)'),
     env.DB.prepare('DELETE FROM admin_log WHERE t < ?1').bind(now() - 365 * 86400),
+    env.DB.prepare('DELETE FROM pbatches WHERE tmax < ?1').bind(start90),
     env.DB.prepare("DELETE FROM meta WHERE k LIKE 'lock:%' AND json_extract(v, '$.until') < ?1").bind(now()),
     metaSet(env, 'pruned', day)
   ]);
-  console.log('prune: bundles', r[0].meta.changes, 'players', r[2].meta.changes, 'tops', r[3].meta.changes, 'sellers', r[4].meta.changes);
+  console.log('prune: bundles', r[0].meta.changes + r[6].meta.changes, 'players', r[2].meta.changes, 'tops', r[3].meta.changes, 'sellers', r[4].meta.changes);
 }
 
 /* ---------- sign in ---------- */
 async function signedIn(req, env) {
   const token = bearer(req.headers.get('Authorization'));
   if (!token) return null;
-  const row = await env.DB.prepare('SELECT s.uid, u.name FROM sessions s JOIN users u ON u.uid = s.uid WHERE s.hash = ?1 AND s.created > ?2')
+  const row = await env.DB.prepare(`SELECT s.uid, u.name, COALESCE(p.until, 0) AS pu FROM sessions s JOIN users u ON u.uid = s.uid
+      LEFT JOIN premium p ON p.uid = s.uid WHERE s.hash = ?1 AND s.created > ?2`)
     .bind(await sha256hex(token), now() - SESSION_DAYS * 86400).first();
-  return row ? { uid: row.uid, name: row.name } : null;
+  return row ? { uid: row.uid, name: row.name, premiumUntil: row.pu } : null;
 }
 // The key is used for one call (who owns it?) and is never stored.
 async function login(req, env) {
@@ -245,35 +271,47 @@ async function login(req, env) {
   const p = r.data && (r.data.profile || r.data);
   const uid = p && Number(p.id || p.player_id);
   if (!(uid > 0)) return json({ error: 'Torn did not say who owns this key. Try again.' }, 502);
-  const token = newToken();
+  const token = newToken(), t = now(), ps = await premiumSettings(env);
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO users (uid, name, created) VALUES (?1, ?2, ?3) ON CONFLICT(uid) DO UPDATE SET name = excluded.name').bind(uid, p.name || null, now()),
-    env.DB.prepare('INSERT INTO sessions (hash, uid, created) VALUES (?1, ?2, ?3)').bind(await sha256hex(token), uid, now())
+    env.DB.prepare('INSERT INTO users (uid, name, created) VALUES (?1, ?2, ?3) ON CONFLICT(uid) DO UPDATE SET name = excluded.name').bind(uid, p.name || null, t),
+    env.DB.prepare('INSERT INTO sessions (hash, uid, created) VALUES (?1, ?2, ?3)').bind(await sha256hex(token), uid, t),
+    // the free trial, once per Torn account (on top of premium someone already paid for or was given)
+    env.DB.prepare(`INSERT INTO premium (uid, until, trial_at, updated) VALUES (?1, ?2 + ?3, ?2, ?2)
+        ON CONFLICT(uid) DO UPDATE SET until = MAX(premium.until, ?2) + ?3, trial_at = ?2, updated = ?2 WHERE premium.trial_at = 0`).bind(uid, t, ps.trialDays * 86400)
   ]);
   return json({ token, uid, name: p.name || null });
 }
 
 /* ---------- the user's settings ---------- */
-// lookback: how many days back the page and the userscript look for purchases. The same 60 days for everyone (no choice).
-const SETTINGS = { lookback: HISTORY_DAYS };
+// lookback: how many days back the page and the userscript look for purchases: 60, or 90 with premium.
+const settingsFor = me => ({ lookback: lookbackFor(me) });
 
 /* ---------- the user's data ---------- */
 // Raw purchases [ts, seller, items, cost_each, cost_total, log id] plus Torn's item list; the browser adds them up.
 // `after`: only bundles stored after that one (an open page fetches just the new ones). `last` says where to carry on.
 async function getData(env, me, after) {
   const t = now();
-  const [b, items, u, tp, kp] = await env.DB.batch([
-    env.DB.prepare('SELECT seq, data FROM pbatches WHERE uid = ?1 AND seq > ?2 AND tmax >= ?3 ORDER BY seq').bind(me.uid, after, historyStart()),
+  const [b, items, u, tp, kp, , pr, own, pset] = await env.DB.batch([
+    env.DB.prepare('SELECT seq, data FROM pbatches WHERE uid = ?1 AND seq > ?2 AND tmax >= ?3 ORDER BY seq').bind(me.uid, after, startFor(me)),
     env.DB.prepare("SELECT v FROM meta WHERE k IN (?1, 'items') ORDER BY k = 'items' LIMIT 1").bind('items:' + me.uid), env.DB.prepare('SELECT last_upload AS v FROM users WHERE uid = ?1').bind(me.uid),
     env.DB.prepare('SELECT seller FROM tops WHERE uid = ?1').bind(me.uid),
     env.DB.prepare('SELECT k.seller, k.pin, k.note, k.hide, s.name FROM keeps k LEFT JOIN status s ON s.id = k.seller WHERE k.uid = ?1').bind(me.uid),
-    env.DB.prepare('UPDATE users SET last_seen = ?2 WHERE uid = ?1 AND last_seen < ?2 - 3600').bind(me.uid, t)
+    env.DB.prepare('UPDATE users SET last_seen = ?2 WHERE uid = ?1 AND last_seen < ?2 - 3600').bind(me.uid, t),
+    env.DB.prepare('SELECT until, trial_at FROM premium WHERE uid = ?1').bind(me.uid),
+    env.DB.prepare('SELECT name AS v FROM users WHERE uid = ?1').bind(ownerUid(env)),
+    metaGet(env, 'premium')
   ]);
+  let ps = {}; try { ps = JSON.parse(firstV(pset) || '{}'); } catch (e) { /* defaults */ }
+  ps = Object.assign({}, PREMIUM_DEFAULTS, ps);
+  const P = pr.results[0] || { until: 0, trial_at: 0 };
+  // your premium: until when, whether that is (still) only the free trial, and how to get more (send the owner a Xanax)
+  const premium = { until: P.until, trialEnds: P.trial_at ? P.trial_at + ps.trialDays * 86400 : 0, daysPerXanax: ps.daysPerXanax,
+    days: PREMIUM_DAYS, freeDays: HISTORY_DAYS, ownerId: ownerUid(env), ownerName: firstV(own) || null };
   const who = isOwner(env, me) ? Object.assign({}, me, { owner: true }) : me; // (only the site owner gets the owner dashboard button)
   const parts = b.results.map(r => inner(r.data)).filter(Boolean);
   const last = b.results.length ? b.results[b.results.length - 1].seq : after;
   return rawJson(`{"me":${JSON.stringify(who)},"purchases":[${parts.join(',')}],"items":${firstV(items) || '{}'},` +
-    `"settings":${JSON.stringify(SETTINGS)},"tops":${JSON.stringify(tp.results.map(r => r.seller))},` +
+    `"settings":${JSON.stringify(settingsFor(me))},"premium":${JSON.stringify(premium)},"tops":${JSON.stringify(tp.results.map(r => r.seller))},` +
     `"keeps":${JSON.stringify(kp.results.map(r => [r.seller, r.pin, r.note, r.hide, r.name && r.name !== '(not found)' ? r.name : null]))},` +
     `"last":${Number(last) || 0},"lastUpload":${Number(firstV(u)) || 0},"now":${now()}}`);
 }
@@ -320,7 +358,7 @@ async function upload(req, env, me) {
   let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
   const all = (Array.isArray(body && body.buys) ? body.buys : []).map(validBuy).filter(Boolean);
   if (all.length > 2000) return json({ error: 'At most 2000 purchases per request' }, 413);
-  const start = historyStart(), inRange = all.filter(b => b.ts >= start); // older than 60 days: accepted but not kept
+  const start = startFor(me), inRange = all.filter(b => b.ts >= start); // older than 60 days (90 with premium): accepted but not kept
   if (!inRange.length) return json({ ok: true, received: all.length, inserted: 0 });
   // Purchases already stored (another tab or device read the same stretch of the log) are left out, so nothing is stored
   // twice; an upload with nothing new writes nothing at all. Only the bundles that can hold them are read.
@@ -385,6 +423,7 @@ async function putTops(req, env, me) {
   return json({ ok: true, changed: add.length + del.length });
 }
 // Deletes everything stored for this user. Their sellers stay in the shared bazaar list (public info) but drop out of the top tier.
+// Their premium end date (and Xanax payments) stay, so they keep time they paid for and the free trial isn't given twice.
 async function forget(env, me) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM pbatches WHERE uid = ?1').bind(me.uid),
@@ -607,7 +646,8 @@ async function postKeepNames(req, env, me) {
 const OWNER_UID = 4500811;
 const ownerUid = env => Number(env && env.OWNER_UID) || OWNER_UID;
 const isOwner = (env, me) => !!me && Number(me.uid) === ownerUid(env);
-const PREMIUM_DEFAULTS = { trialDays: 14, daysPerXanax: 30 };
+const PREMIUM_DEFAULTS = { trialDays: 14, daysPerXanax: 14 }; // 1 Xanax = 2 weeks
+const XANAX = 206; // Torn's item id
 async function premiumSettings(env) {
   let s = {}; try { s = JSON.parse(firstV(await metaGet(env, 'premium').run()) || '{}'); } catch (e) { /* defaults */ }
   return Object.assign({}, PREMIUM_DEFAULTS, s);
@@ -619,7 +659,9 @@ async function admin(req, env, url, p, m, me) {
   if (p === '/api/admin/overview' && m === 'GET') {
     const [u, b, s, days, prem] = await env.DB.batch([
       env.DB.prepare(`SELECT COUNT(*) AS players, COALESCE(SUM(created >= ?1), 0) AS new7, COALESCE(SUM(last_seen >= ?2), 0) AS today,
-          COALESCE(SUM(last_seen >= ?1), 0) AS week, COALESCE(SUM(premium_until > ?3), 0) AS premium FROM users`).bind(t - 7 * 86400, dayStart, t),
+          COALESCE(SUM(last_seen >= ?1), 0) AS week, (SELECT COUNT(*) FROM premium WHERE until > ?3) AS premium,
+          (SELECT COUNT(*) FROM premium pr WHERE pr.until > ?3 AND (pr.trial_at = 0 OR pr.until > pr.trial_at + ?4 OR EXISTS (SELECT 1 FROM payments pay WHERE pay.uid = pr.uid AND pay.status = 'credited'))) AS paid,
+          (SELECT COALESCE(SUM(qty), 0) FROM payments WHERE status = 'credited' AND t >= ?1) AS xanaxWeek FROM users`).bind(t - 7 * 86400, dayStart, t, (await premiumSettings(env)).trialDays * 86400 + 60),
       env.DB.prepare('SELECT COUNT(*) AS bundles, COALESCE(SUM(n), 0) AS purchases, COALESCE(SUM(LENGTH(data)), 0) AS bytes FROM pbatches'),
       env.DB.prepare('SELECT COUNT(*) AS sellers, COALESCE(SUM(ck >= ?1), 0) AS checkedToday, COALESCE(SUM(has_bazaar = 1 AND missing = 0 AND is_open = 1), 0) AS open FROM status').bind(dayStart),
       env.DB.prepare("SELECT substr(m.k, 5) AS uid, m.v, u.name FROM meta m LEFT JOIN users u ON u.uid = CAST(substr(m.k, 5) AS INTEGER) WHERE m.k LIKE 'day:%'"),
@@ -638,25 +680,26 @@ async function admin(req, env, url, p, m, me) {
   }
   if (p === '/api/admin/players' && m === 'GET') {
     const q = String(url.searchParams.get('q') || '').trim().slice(0, 40), off = Math.max(0, Number(url.searchParams.get('offset')) || 0);
-    const SORTS = { seen: 'u.last_seen DESC', joined: 'u.created DESC', purchases: 'purchases DESC', premium: 'u.premium_until DESC', name: 'u.name COLLATE NOCASE' };
+    const SORTS = { seen: 'u.last_seen DESC', joined: 'u.created DESC', purchases: 'purchases DESC', premium: 'premium_until DESC', name: 'u.name COLLATE NOCASE' };
     const order = SORTS[url.searchParams.get('sort')] || SORTS.seen;
     const like = '%' + q.replace(/[\\%_]/g, c => '\\' + c) + '%';
     const where = `(?1 = '' OR u.name LIKE ?2 ESCAPE '\\' OR CAST(u.uid AS TEXT) = ?1)`;
     const [rows, n] = await env.DB.batch([
-      env.DB.prepare(`SELECT u.uid, u.name, u.created, u.last_upload, u.last_seen, u.premium_until, u.premium_note,
+      env.DB.prepare(`SELECT u.uid, u.name, u.created, u.last_upload, u.last_seen, COALESCE(pr.until, 0) AS premium_until, pr.note AS premium_note,
+          COALESCE(pr.trial_at, 0) AS trial_at, (SELECT COALESCE(SUM(qty), 0) FROM payments pay WHERE pay.uid = u.uid AND pay.status = 'credited') AS xanax,
           (SELECT COALESCE(SUM(pb.n), 0) FROM pbatches pb WHERE pb.uid = u.uid) AS purchases,
           (SELECT json_array_length(us.sellers) FROM usets us WHERE us.uid = u.uid) AS sellers
-        FROM users u WHERE ${where} ORDER BY ${order}, u.uid LIMIT 50 OFFSET ?3`).bind(q, like, off),
+        FROM users u LEFT JOIN premium pr ON pr.uid = u.uid WHERE ${where} ORDER BY ${order}, u.uid LIMIT 50 OFFSET ?3`).bind(q, like, off),
       env.DB.prepare(`SELECT COUNT(*) AS n FROM users u WHERE ${where}`).bind(q, like)
     ]);
-    return json({ now: t, total: n.results[0].n, offset: off, rows: rows.results });
+    return json({ now: t, total: n.results[0].n, offset: off, rows: rows.results, trialDays: (await premiumSettings(env)).trialDays });
   }
   if (p === '/api/admin/premium' && m === 'POST') {
     let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
     const uid = Number(body && body.uid);
     if (!(uid > 0)) return json({ error: 'uid required' }, 400);
-    const cur = await env.DB.prepare('SELECT uid, name, premium_until, premium_note FROM users WHERE uid = ?1').bind(uid).first();
-    if (!cur) return json({ error: 'No player with that id has signed in to the site.' }, 404);
+    const row = await env.DB.prepare('SELECT u.name, p.until, p.note FROM (SELECT ?1 AS uid) x LEFT JOIN users u ON u.uid = x.uid LEFT JOIN premium p ON p.uid = x.uid').bind(uid).first();
+    const cur = { uid, name: row && row.name, premium_until: (row && row.until) || 0, premium_note: (row && row.note) || null };
     let until = cur.premium_until, what;
     if (body.remove) { until = 0; what = 'removed premium'; }
     else if (body.until != null) {
@@ -674,7 +717,8 @@ async function admin(req, env, url, p, m, me) {
     if (!what && note === cur.premium_note) return json({ error: 'Nothing to change' }, 400);
     if (!what) what = 'changed the note';
     await env.DB.batch([
-      env.DB.prepare('UPDATE users SET premium_until = ?2, premium_note = ?3 WHERE uid = ?1').bind(uid, until, note),
+      env.DB.prepare(`INSERT INTO premium (uid, until, note, updated) VALUES (?1, ?2, ?3, ?4)
+          ON CONFLICT(uid) DO UPDATE SET until = excluded.until, note = excluded.note, updated = excluded.updated`).bind(uid, until, note, t),
       adminLog(env, me, uid, what, note && note !== cur.premium_note ? 'note: ' + note : null)
     ]);
     return json({ ok: true, row: { uid, name: cur.name, premium_until: until, premium_note: note } });
@@ -687,6 +731,72 @@ async function admin(req, env, url, p, m, me) {
     const v = { trialDays, daysPerXanax };
     await env.DB.batch([metaSet(env, 'premium', JSON.stringify(v)), adminLog(env, me, null, 'changed premium settings', `trial ${trialDays} days, ${daysPerXanax} days per Xanax`)]);
     return json(v);
+  }
+  // The owner's userscript (0.5.17+) sends the "Item receive" log entries it read since premium launched: {entries: [{id, ts,
+  // sender, anonymous, items: [[item, qty]]}], error}. Each log entry counts once. Xanax from a known sender: daysPerXanax per
+  // Xanax onto their premium (on top of any they have). Anonymous: listed for the owner to give by hand. Other items: ignored.
+  if (p === '/api/admin/payments' && m === 'POST') {
+    let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
+    const launch = Number(firstV(await metaGet(env, 'premium_launch').run())) || 0, ps = await premiumSettings(env);
+    const read = { at: t, error: body && body.error ? String(body.error).slice(0, 200) : null, seen: 0 };
+    const out = { credited: 0, attention: 0, skipped: 0 };
+    const entries = (Array.isArray(body && body.entries) ? body.entries : []).slice(0, 200);
+    const ids = entries.map(e => String(e && e.id || '')).filter(id => /^[A-Za-z0-9_-]{1,128}$/.test(id));
+    const known = new Set(ids.length ? (await env.DB.prepare('SELECT log_id FROM payments WHERE log_id IN (SELECT value FROM json_each(?1))').bind(JSON.stringify(ids)).all()).results.map(r => r.log_id) : []);
+    const st = [];
+    for (const e of entries) {
+      const id = String(e && e.id || ''), ts = Math.trunc(Number(e && e.ts));
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(id) || !(ts > 0) || ts < launch || ts > t + 300 || known.has(id)) { out.skipped++; continue; }
+      read.seen++;
+      const qty = (Array.isArray(e.items) ? e.items : []).reduce((n, it) => n + (Array.isArray(it) && Number(it[0]) === XANAX && Number(it[1]) > 0 ? Math.trunc(Number(it[1])) : 0), 0);
+      if (!qty) { out.skipped++; continue; } // not a Xanax
+      known.add(id);
+      const sender = Number(e.sender);
+      if (e.anonymous || !(sender > 0)) {
+        st.push(env.DB.prepare("INSERT INTO payments (log_id, t, sender, qty, days, uid, status, at) VALUES (?1, ?2, NULL, ?3, 0, NULL, 'attention', ?4)").bind(id, ts, qty, t));
+        out.attention++; continue;
+      }
+      const days = qty * ps.daysPerXanax;
+      st.push(env.DB.prepare("INSERT INTO payments (log_id, t, sender, qty, days, uid, status, at) VALUES (?1, ?2, ?3, ?4, ?5, ?3, 'credited', ?6)").bind(id, ts, sender, qty, days, t),
+        env.DB.prepare(`INSERT INTO premium (uid, until, updated) VALUES (?1, ?2 + ?3, ?2)
+            ON CONFLICT(uid) DO UPDATE SET until = MAX(premium.until, ?2) + ?3, updated = ?2`).bind(sender, t, days * 86400),
+        adminLog(env, me, sender, `${qty} Xanax received: +${days} days of premium`, null));
+      out.credited++;
+    }
+    st.push(metaSet(env, 'payread', JSON.stringify(read)));
+    await env.DB.batch(st);
+    return json(Object.assign({ ok: true }, out));
+  }
+  if (p === '/api/admin/payments' && m === 'GET') {
+    const [r, rd, ln] = await env.DB.batch([
+      env.DB.prepare('SELECT pay.*, u.name AS sender_name, v.name AS uid_name FROM payments pay LEFT JOIN users u ON u.uid = pay.sender LEFT JOIN users v ON v.uid = pay.uid ORDER BY pay.t DESC LIMIT 100'),
+      metaGet(env, 'payread'), metaGet(env, 'premium_launch')]);
+    let read = null; try { read = JSON.parse(firstV(rd) || 'null'); } catch (e) { /* none yet */ }
+    return json({ now: t, rows: r.results, read, launch: Number(firstV(ln)) || 0, daysPerXanax: (await premiumSettings(env)).daysPerXanax });
+  }
+  // a payment: undo it (its days come off) or give an anonymous one to a player
+  if (p === '/api/admin/payment' && m === 'POST') {
+    let body; try { body = await req.json(); } catch (e) { return json({ error: 'Bad JSON' }, 400); }
+    const pay = await env.DB.prepare('SELECT * FROM payments WHERE log_id = ?1').bind(String(body && body.log_id || '')).first();
+    if (!pay) return json({ error: 'No such payment' }, 404);
+    if (body.action === 'undo' && pay.status === 'credited') {
+      await env.DB.batch([
+        env.DB.prepare("UPDATE payments SET status = 'undone' WHERE log_id = ?1").bind(pay.log_id),
+        env.DB.prepare('UPDATE premium SET until = MAX(0, until - ?2), updated = ?3 WHERE uid = ?1').bind(pay.uid, pay.days * 86400, t),
+        adminLog(env, me, pay.uid, `undid a payment of ${pay.qty} Xanax: -${pay.days} days`, null)]);
+      return json({ ok: true });
+    }
+    const to = Number(body.uid);
+    if (body.action === 'credit' && (pay.status === 'attention' || pay.status === 'undone') && to > 0) {
+      const days = pay.qty * (await premiumSettings(env)).daysPerXanax;
+      await env.DB.batch([
+        env.DB.prepare("UPDATE payments SET status = 'credited', uid = ?2, days = ?3 WHERE log_id = ?1").bind(pay.log_id, to, days),
+        env.DB.prepare(`INSERT INTO premium (uid, until, updated) VALUES (?1, ?2 + ?3, ?2)
+            ON CONFLICT(uid) DO UPDATE SET until = MAX(premium.until, ?2) + ?3, updated = ?2`).bind(to, t, days * 86400),
+        adminLog(env, me, to, `gave a payment of ${pay.qty} Xanax: +${days} days of premium`, null)]);
+      return json({ ok: true });
+    }
+    return json({ error: 'That payment can\'t be changed that way' }, 400);
   }
   if (p === '/api/admin/log' && m === 'GET') {
     const r = await env.DB.prepare('SELECT a.t, a.actor, a.target, u.name AS target_name, a.action, a.detail FROM admin_log a LEFT JOIN users u ON u.uid = a.target ORDER BY a.id DESC LIMIT 100').all();
@@ -740,14 +850,15 @@ export default {
 
 async function handle(req, env, url, p, m) {
   return withSchema(env, async () => {
+    await migrate(env); // first, so a sign-in right after an update already uses the new tables
     if (p === '/api/login' && m === 'POST') return login(req.clone(), env);
     const me = await signedIn(req, env);
     if (!me) return json({ error: 'Please sign in' }, 401);
-    await migrate(env); // the tables below are in the v4 layout
     if (p === '/api/me' && m === 'GET') {
       const c = await env.DB.prepare('SELECT EXISTS (SELECT 1 FROM pbatches WHERE uid = ?1) AS has, (SELECT synced_to FROM users WHERE uid = ?1) AS st').bind(me.uid).first();
       const has = !!(c && c.has); // `purchases` stays for older userscripts: 0 = none, 1 = some
-      return json(Object.assign({}, me, { hasPurchases: has, purchases: has ? 1 : 0, settings: SETTINGS, syncedTo: Number(c && c.st) || 0 }));
+      const own = isOwner(env, me) ? { owner: true, premiumLaunch: Number(firstV(await metaGet(env, 'premium_launch').run())) || 0 } : {};
+      return json(Object.assign({}, me, own, { hasPurchases: has, purchases: has ? 1 : 0, settings: settingsFor(me), syncedTo: Number(c && c.st) || 0 }));
     }
     if (p === '/api/data' && m === 'GET') return getData(env, me, Math.max(0, Number(url.searchParams.get('after')) || 0));
     if (p === '/api/status' && m === 'GET') return getStatus(env, me, Math.max(0, Number(url.searchParams.get('since')) || 0));
@@ -758,8 +869,8 @@ async function handle(req, env, url, p, m) {
       return json({ ok: true });
     }
     if (p === '/api/forget' && m === 'POST') return forget(env, me);
-    if (p === '/api/settings' && m === 'GET') return json(SETTINGS);
-    if (p === '/api/settings' && m === 'POST') return json(SETTINGS); // nothing to choose any more (history is 60 days for everyone)
+    if (p === '/api/settings' && m === 'GET') return json(settingsFor(me));
+    if (p === '/api/settings' && m === 'POST') return json(settingsFor(me)); // nothing to choose (60 days, 90 with premium)
     if (p === '/api/sellers' && m === 'GET') return getSellers(env, me);
     if (p === '/api/bazaar' && m === 'POST') return postBazaar(req.clone(), env, me);
     if (p === '/api/fresh' && m === 'POST') return postFresh(req.clone(), env, me);
