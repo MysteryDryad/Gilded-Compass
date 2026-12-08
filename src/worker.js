@@ -820,7 +820,7 @@ async function admin(req, env, url, p, m, me) {
   return json({ error: 'Not found' }, 404);
 }
 
-// Content-Security-Policy reports (public/_headers, report-only for now): what the policy would have blocked on a visitor's
+// Content-Security-Policy reports (public/_headers, enforced since 2026-12-08): what the policy blocked on a visitor's
 // browser. Only logged (Cloudflare dashboard: Worker > Observability > logs, search "csp"), never stored and no database use.
 // Addresses lose their ?query and #part (a key or sign-in can't end up in the logs); a repeat is logged once per 10 minutes.
 const CSP_SEEN = new Map();
