@@ -895,6 +895,10 @@
   #gc-setup button,#gc-setup a.gc-a{font:inherit;cursor:pointer;border-radius:8px;border:1px solid #26324f;background:#111a2e;color:#ece6d6;padding:7px 10px;text-decoration:none;display:inline-block;margin-top:8px}
   #gc-setup .gc-gold{background:#d4af37;border-color:#d4af37;color:#1a1405;font-weight:700;width:100%;padding:10px}
   #gc-setup .gc-note{color:#9aa3b5;font-size:12px;margin:8px 0 0}
+  #gc-setup .gc-steps{margin:6px 0 0;padding-left:20px;color:#ece6d6;font-size:13px;line-height:1.45}
+  #gc-setup .gc-steps li{margin:3px 0}
+  #gc-setup .gc-steps b,#gc-setup .gc-prem b{color:#d4af37}
+  #gc-setup .gc-prem{border:1px solid #3a3320;border-radius:8px;padding:6px 8px;color:#cfc6ad}
   #gc-setup .gc-err{color:#ff8a65;margin-top:8px}
   #gc-setup .gc-ok{color:#4fd184;margin-top:8px}
   `;
@@ -912,7 +916,10 @@
     const me = sget('me', null);
     p.innerHTML = `<h3><span>🧭 Gilded Compass <small style="color:#9aa3b5;font-weight:400">v${VERSION}</small></span><button data-act="close">✕</button></h3>
       <p class="gc-note" style="margin-top:0">Ranks the bazaars you buy from. It reads only your <b>Bazaar buy</b> log, and only you can see your list.</p>
-      ${me ? `<p class="gc-note">Signed in as <b style="color:#ece6d6">${esc(me.name || '')}</b> [${esc(me.uid)}]</p>` : ''}
+      ${me ? `<p class="gc-note">Signed in as <b style="color:#ece6d6">${esc(me.name || '')}</b> [${esc(me.uid)}]</p>` : usingPda
+        ? '<ol class="gc-steps"><li>Tap <b>Save and sign in</b> (it uses Torn PDA\'s key).</li><li>Tap 🧭 again to open your list.</li></ol>'
+        : '<ol class="gc-steps"><li>Tap <b>Create the key for me</b>: Torn opens with the right boxes ticked. Create the key and copy it.</li><li>Paste it in the box below and tap <b>Save and sign in</b>.</li><li>Tap 🧭 again to open your list.</li></ol>'}
+      ${me ? '' : '<p class="gc-note gc-prem">⭐ New here? <b>Premium is free for your first 2 weeks</b>: 3 months of purchase history, and bazaar runs when they arrive.</p>'}
       <label>Torn API key (make it with "Create the key for me")<input id="gc-key" type="password" autocomplete="off" placeholder="${usingPda ? 'using Torn PDA\'s key' : sget('apikey', '') ? 'saved (leave empty to keep)' : 'paste the new key'}"></label>
       <a class="gc-a" href="${KEYURL}" target="_blank" rel="noopener">Create the key for me ↗</a>
       ${IN_PDA && !usingPda ? '<button data-act="usepda">Use Torn PDA\'s key</button>' : ''}

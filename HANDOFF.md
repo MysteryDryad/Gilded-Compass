@@ -77,6 +77,13 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
     ends the page and the seller lists go back to 60 days and the daily cleanup keeps the older purchases 30 more days. If the
     range grows again later (0.5.17: `state.lookback`), the script reads the extra stretch again, since the cleanup may have
     dropped it (the site skips purchases it already has).
+  - **Welcome tour (page)**: a card above the list (not a pop-up: nothing under it is blocked), shown once per device after
+    signing in (`gc_toured`), 4 steps: what it is, how it works (the userscript, your key, the open/closed seals), using
+    the list (Check now, Filters, search, visiting, pin / note / remove, ⚙), and premium (free for the first 2 weeks:
+    3 months of history, bazaar runs coming soon and premium only, how to keep it with a Xanax and the message). Skip, Back,
+    Next, Got it; ⚙ Settings › Help › "Show the welcome tour" shows it again. The premium welcome notice waits while the
+    tour is open, and finishing the tour counts as having seen it. The 🧭 card on Torn shows numbered first steps
+    (Create the key, paste, Save and sign in, tap 🧭; in Torn PDA just Save) and that premium is free for the first 2 weeks.
   - **Database cost**: premium players keep about half as much again (90 days instead of 60); the cleanup needs one more
     look-up per player. Unlimited history was not chosen because storage would only ever grow.
 - **Removed sellers keep their names (0.5.16)**: the daily cleanup used to delete the status row of a seller on nobody's

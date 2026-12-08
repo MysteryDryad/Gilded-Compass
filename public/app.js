@@ -36,6 +36,7 @@
 
   const EMPTY = { sellers: [], purchases: 0, first: 0, last: 0, lastUpload: 0 };
   let RAW = [], ITEMS = {}, SETTINGS = { lookback: 60 }, ME = null, PREMIUM = null; // as sent by the site; the list is worked out from these
+  let tourAt = -1; // the welcome tour's step on screen (-1 = not shown)
   let LAST = 0; // the last purchase bundle this page has, so later fetches bring only new ones
   let KEEPS = new Map(); // id -> { pin, note }: pinned sellers and ones with a note (as the site knows it) stay on your list for good
   const pinned = id => !!(KEEPS.get(id) || {}).pin;
@@ -382,10 +383,60 @@
     if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases, and bazaar runs are coming. See ⚙ Settings › Premium.`; }
     else if (premOn() && left <= 3 * 86400) { key = 'soon:' + PREMIUM.until; text = `⭐ Your ${premTrial() ? 'free trial' : 'premium'} ends in <b>${daysText(premLeft())}</b>. To keep premium (3 months of history, and bazaar runs when they arrive), send 1 Xanax to ${ownerText()} in Torn with the message <b>Gilded Compass</b> (each adds ${daysText(PREMIUM.daysPerXanax || 14)}).`; }
     else if (!premOn() && PREMIUM.until && premNow() - PREMIUM.until < 7 * 86400) { key = 'ended:' + PREMIUM.until; text = `⭐ Your premium ended. Your list shows the last 60 days again; older purchases are kept 30 days in case you come back. Send 1 Xanax to ${ownerText()} with the message <b>Gilded Compass</b> to restart it.`; }
-    if (!key || ls.get('premDismiss', '') === key) return '';
+    if (!key || ls.get('premDismiss', '') === key || (tourAt >= 0 && key.startsWith('welcome:'))) return '';
     return `<div class="notice prem"><span>${text}</span><button class="btn small" type="button" data-premok="${esc(key)}">OK</button></div>`;
   }
   $('notices').addEventListener('click', e => { const b = e.target.closest('[data-premok]'); if (!b) return; ls.set('premDismiss', b.dataset.premok); renderStatus(); });
+  // ---------- welcome tour: what the site is, how it works, using the list, and premium (free for the first 2 weeks) ----------
+  // Shown once on each device after signing in (gc_toured); ⚙ Settings › Help shows it again. A card above the list, not a pop-up.
+  const sealDemo = kind => `<span class="seal ${kind}"><i></i>${SEAL[kind]}</span>`;
+  function tourSteps() {
+    const steps = [
+      ['🧭 Welcome to Gilded Compass', `<p>Your own list of every bazaar you buy from in Torn, ranked by how much you buy there, showing which of them are <b>open right now</b>.</p>
+        <p>It's read-only: nothing here ever acts in the game for you.</p>`],
+      ['How it works', `<ul><li>Your 🧭 userscript reads your <b>Bazaar buy</b> log with your own Torn key and sends your purchases here. Only you can see them.</li>
+        <li>It also checks whether those sellers' bazaars are open: ${sealDemo('open')} or ${sealDemo('closed')}.</li>
+        <li>It keeps your list up to date by itself while Torn is open, so new purchases show up within a few minutes.</li></ul>`],
+      ['Using your list', `<ul><li><b>Check now</b> takes a fresh look at who's open.</li>
+        <li><b>Filters</b>: item types (plushies, flowers…), open or closed, visited or not. <b>Search</b> finds a seller, or an item you bought.</li>
+        <li>Tap a seller's name to go to their bazaar. Their card glows for a while, so you can see where you've been.</li>
+        <li><b>📌 Pin</b> keeps a seller at the top for good, <b>✎</b> adds a private note, and the red <b>−</b> takes a seller off your list.</li>
+        <li><b>⚙</b> Settings: your premium, removed sellers, how long the glow lasts, light or dark.</li></ul>`]];
+    if (PREMIUM) steps.push([premOn() ? (premTrial() ? `⭐ Premium is on, free for ${daysText(premLeft())}` : `⭐ You have premium: ${daysText(premLeft())} left`) : '⭐ Premium',
+      `<ul><li><b>3 months of purchase history</b> instead of ${PREMIUM.freeDays || 60} days. Your 🧭 fills in the older purchases by itself.</li>
+        <li><b>Bazaar runs</b> <span class="soon">coming soon</span>: go through your sellers one after another, with a bar on Torn that takes you to the next open bazaar in one tap. Runs are premium only.</li></ul>
+      <p>${premOn() && premTrial() ? 'To keep it when the trial ends' : 'To get it or add to it'}: in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b>. Each one adds ${daysText(PREMIUM.daysPerXanax || 14)}. Everything else stays free.</p>`]);
+    return steps;
+  }
+  function renderTour(focus) {
+    const box = $('tour'), steps = tourSteps();
+    if (tourAt < 0 || !ME) { box.hidden = true; box.innerHTML = ''; return; }
+    tourAt = Math.min(tourAt, steps.length - 1);
+    const [title, body] = steps[tourAt], last = tourAt === steps.length - 1;
+    box.innerHTML = `<div class="tour-head"><span class="tour-step">Welcome tour · ${tourAt + 1} of ${steps.length}</span>${last ? '' : '<button class="tour-skip" type="button" data-tour="skip">Skip</button>'}</div>
+      <h3>${title}</h3>${body}
+      <div class="tour-foot"><span class="tour-dots" aria-hidden="true">${steps.map((_, i) => `<i class="${i === tourAt ? 'on' : ''}"></i>`).join('')}</span>
+        <span>${tourAt ? '<button class="btn small" type="button" data-tour="back">Back</button> ' : ''}<button class="btn small gold" type="button" data-tour="next">${last ? 'Got it' : 'Next'}</button></span></div>`;
+    box.hidden = false;
+    if (focus) { const b = box.querySelector('[data-tour="next"]'); if (b) b.focus({ preventScroll: true }); }
+  }
+  function openTour() { tourAt = 0; renderTour(); renderStatus(); }
+  function closeTour(seenAll) {
+    ls.set('toured', 1);
+    if (seenAll && PREMIUM && premTrial()) ls.set('premDismiss', 'welcome:' + PREMIUM.trialEnds); // the last step said it all
+    tourAt = -1; renderTour(); renderStatus();
+  }
+  $('tour').addEventListener('click', e => {
+    const b = e.target.closest('[data-tour]'); if (!b) return;
+    const act = b.dataset.tour, n = tourSteps().length;
+    if (act === 'skip') return closeTour(false);
+    if (act === 'back') tourAt = Math.max(0, tourAt - 1);
+    else if (tourAt >= n - 1) return closeTour(true);
+    else tourAt++;
+    renderTour(true);
+    const r = $('tour').getBoundingClientRect(); if (r.top < 0) window.scrollBy(0, r.top - 8); // keep the card's top in view
+  });
+  $('tourBtn').addEventListener('click', () => { $('backBtn').click(); openTour(); window.scrollTo(0, 0); });
   // Status changes: update seals and names in place; only re-render when filters or sorting depend on them.
   function patchCards(changed) {
     // re-render when the list itself changes: a seller now without a bazaar leaves it, and one that has a bazaar again (or was
@@ -1038,6 +1089,7 @@
   function signedOut(kind) {
     token = null; ls.set('token', null);
     ownerButton(false);
+    tourAt = -1; $('tour').hidden = true;
     DATA = EMPTY; RAW = []; ME = null; LAST = 0; SEEN = new Set(); TOPS = []; KEEPS = new Map(); FRESH.clear(); CHECKED.clear(); STATUS.clear(); since = 0; autoChecked = false;
     $('tagline').textContent = 'Every bazaar you buy from'; $('whoName').textContent = ''; $('svWho').textContent = ''; // nothing of the last person stays on screen
     $('rows').innerHTML = ''; $('strip').innerHTML = '';
@@ -1051,6 +1103,7 @@
     render();
     autoCheck();
     syncNotes();
+    if (ME && !ls.get('toured', 0) && tourAt < 0) openTour(); // first time here on this device
     if (location.hash === '#settings') { history.replaceState({ gc: 'settings' }, '', '#settings'); showSettings(true); }
     if (started) return;
     started = true;

@@ -75,7 +75,21 @@ header.brand { padding: 20px 0 10px; display: flex; align-items: center; gap: 14
 .sv-card .premst { font-size: 15px; font-weight: 700; color: var(--text); margin: 4px 0 8px; }
 .premlist { margin: 4px 0 10px; padding-left: 20px; font-size: 13.5px; line-height: 1.5; }
 .premlist li { margin: 4px 0; }
-.premlist .soon { display: inline-block; padding: 0 7px; border-radius: 999px; border: 1px solid var(--gold2); color: var(--gold); font-size: 11px; font-weight: 700; vertical-align: 1px; }
+/* welcome tour: a card at the top of the list (not a pop-up: nothing is blocked) */
+.tour { margin: 8px 0 12px; padding: 14px 18px 14px; border-radius: 16px; border: 1px solid var(--gold2); background: var(--card); box-shadow: 0 6px 24px var(--glow); }
+.tour-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.tour-step { font-size: 12px; color: var(--muted); letter-spacing: .03em; }
+.tour-skip { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; padding: 4px 2px; text-decoration: underline; }
+.tour h3 { margin: 6px 0 8px; font-size: 17px; color: var(--gold); }
+.tour p { margin: 6px 0; font-size: 14px; line-height: 1.5; }
+.tour ul { margin: 6px 0; padding-left: 20px; font-size: 14px; line-height: 1.5; }
+.tour li { margin: 5px 0; }
+.tour .seal { vertical-align: -4px; }
+.tour-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.tour-dots { display: flex; gap: 6px; }
+.tour-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); }
+.tour-dots i.on { background: var(--gold); }
+.premlist .soon, .tour .soon { display: inline-block; padding: 0 7px; border-radius: 999px; border: 1px solid var(--gold2); color: var(--gold); font-size: 11px; font-weight: 700; vertical-align: 1px; }
 
 /* open-now strip */
 .regulars { margin: 6px 0 14px; padding: 12px 14px; border-radius: 16px; border: 1px solid var(--line);
@@ -303,6 +317,7 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
   </section>
 
   <div id="app" hidden>
+    <section id="tour" class="tour" hidden aria-label="Welcome tour" aria-live="polite"></section>
     <div id="notices"></div>
 
     <section class="regulars" aria-label="Your regulars open now">
@@ -398,6 +413,8 @@ body.in-settings #app > :not(#settingsView) { display: none !important; }
 
       <div class="sv-card">
         <h3>Help</h3>
+        <p>A quick look at what everything does, and what premium gives you:</p>
+        <div class="sv-row"><button class="btn small" id="tourBtn">Show the welcome tour</button></div>
         <p>If something looks wrong, copy this and send it to whoever helps you with Gilded Compass. It never contains your key, but it does include a few of your raw purchase log entries (seller, items, price, time) and some sellers' bazaar replies.</p>
         <div class="sv-row"><button class="btn small" id="debugBtn">Copy debug sample</button></div>
         <div class="sv-msg" id="debugMsg"></div>
