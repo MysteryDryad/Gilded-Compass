@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.20
+// @version      0.5.21
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
 // @antifeature  payment Premium (3 months of history, and bazaar runs) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
@@ -30,10 +30,10 @@
  * - On the Gilded Compass page, "Check now" asks this script to read your log for new purchases first (no button there).
  * - Bazaar runs (premium): start one on the Gilded Compass page (▶ Run). On Torn a bar then shows the run (name, "4 of 23",
  *   time, progress), the seller (rank, name, item icons, open/closed), your note with quick 📌 Pin / ✎ Note, ◀ back, Skip and
- *   Next bazaar ▶, and ☰ List to jump to anyone (keys on a computer: ← S →). Next goes to the next seller whose bazaar is open:
- *   it checks the next few with your key while you look, again about every minute, and once more when you tap if that look
- *   is over 30 seconds old. A closed seller that opens (or a regular of yours) is offered ("just opened"). Each tap or key is
- *   one page load; it never moves by itself. ✕ (tapped twice) ends it.
+ *   Next bazaar ▶, and ☰ List to jump to anyone (keys on a computer: ← S →; drag ⠿ to move the bar). Next goes to the
+ *   next seller whose bazaar is open: it checks the next few with your key while you look, again about every minute, and
+ *   once more when you tap if that look is over 30 seconds old. A closed seller that opens (or a regular of yours) is
+ *   offered ("just opened"). Each tap or key is one page load; it never moves by itself. ✕ (tapped twice) ends it.
  * - In the background (when you tap 🧭, and every 15 minutes while Torn is open) it reads YOUR new "Bazaar buy"
  *   log entries (bazaar purchases only) and sends them to the site, where only you can see them.
  * - It checks whether the bazaars of sellers you bought from are open (and their names), with YOUR key, only from your Gilded
@@ -60,7 +60,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.20'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.21'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -889,7 +889,8 @@
   // (rank on your list, top item types, your note, pinned). On Torn a bar then shows the run: its name, "4 of 23", how long
   // you've been going and a progress line; the seller (rank, name, item icons, open/closed at the last check); your note with
   // quick 📌 Pin / ✎ Note; and ◀ back, Skip and Next bazaar ▶. ☰ List shows the whole run to jump to anyone. On a computer it
-  // is one row, and the keys ← (back), S (skip) and → (next) work too.
+  // is one row, and the keys ← (back), S (skip) and → (next) work too. Drag ⠿ (or the run name) to move the bar up or down;
+  // it stays there on this device.
   // Next marks this seller visited and goes to the next one whose bazaar is open; Skip goes on without marking. Each tap (or key)
   // is one page load, and nothing ever moves by itself. While you look at a bazaar, the bar checks the next sellers with your key
   // (one Torn call each, within the usual limits, at most 12 in a row) until it finds an open one, looks again at that one about
@@ -1113,6 +1114,7 @@
     const who = subj ? `<span class="gc-r-who">${cur ? '' : '<span class="gc-r-up">Up next</span>'}${info(subj).r ? `<span class="gc-r-rank">#${info(subj).r}</span>` : ''}<span class="gc-r-nm">${name(subj)}</span><span class="gc-r-ic">${icons(subj)}</span>${st ? `<span class="gc-r-st gc-r-${st[0]}">● ${st[1]}</span>` : ''}</span>` : '';
     const arm = runArm > Date.now();
     const tools = `<button class="gc-r-sm" type="button" data-gcrun="list" aria-expanded="${runListOpen}">☰${wide ? '' : ' List'}</button><button class="gc-r-sm${arm ? ' gc-r-arm' : ''}" type="button" data-gcrun="end" title="End this run" aria-label="End this run">${arm ? 'End?' : '✕'}</button>`;
+    const grip = `<button class="gc-r-grip" type="button" data-gcrun="grip" title="Drag to move the bar" aria-label="Move the bar: drag it up or down, or use the up and down arrow keys">⠿</button>`;
     const title = `🧭 <b>${esc(r.title)}</b> · ${Math.max(0, r.pos + 1)} of ${n}${wide ? '' : ' · ' + RUN_TIME(Date.now() - r.at)}`;
     let note = '';
     if (cur && runEditing === cur) note = `<span class="gc-r-note"><input class="gc-r-in" maxlength="200" placeholder="e.g. restocks Sundays" aria-label="Your note on ${name(cur)}"><button class="gc-r-sm" type="button" data-gcrun="notesave">Save</button><button class="gc-r-sm" type="button" data-gcrun="notecancel">Cancel</button></span>`;
@@ -1128,14 +1130,17 @@
     const msg = runMsgText ? `<div class="gc-r-msg">${esc(runMsgText)}</div>` : '';
     const prog = `<div class="gc-r-prog" title="${done} of ${n} done"><i style="width:${pct}%"></i></div>`;
     const card = wide
-      ? `<div class="gc-r-card gc-r-wide"><span class="gc-r-ttl">${title}</span>${who}${note}<span class="gc-r-gap"></span>${back}${skip}${next}<span class="gc-r-keys" title="Keys: ← back, S skip, → next">← S →</span>${tools}${prog}</div>`
-      : `<div class="gc-r-card"><div class="gc-r-top"><span class="gc-r-ttl">${title}</span><span class="gc-r-tools">${tools}</span></div>${prog}${who}${note}<div class="gc-r-btns">${back}${skip}${next}</div></div>`;
+      ? `<div class="gc-r-card gc-r-wide">${grip}<span class="gc-r-ttl">${title}</span>${who}${note}<span class="gc-r-gap"></span>${back}${skip}${next}<span class="gc-r-keys" title="Keys: ← back, S skip, → next">← S →</span>${tools}${prog}</div>`
+      : `<div class="gc-r-card"><div class="gc-r-top">${grip}<span class="gc-r-ttl">${title}</span><span class="gc-r-tools">${tools}</span></div>${prog}${who}${note}<div class="gc-r-btns">${back}${skip}${next}</div></div>`;
     const html = offer + list + msg + card;
     if (!bar) {
       bar = document.createElement('div'); bar.id = 'gc-run'; bar.setAttribute('role', 'navigation'); bar.setAttribute('aria-label', 'Gilded Compass bazaar run');
       bar.dataset.pb = document.body.style.paddingBottom || '';
       bar.addEventListener('click', onRunBar);
-      bar.addEventListener('keydown', ev => { if (!ev.target.classList.contains('gc-r-in')) return; if (ev.key === 'Enter') { ev.preventDefault(); runNoteSave(runEditing, ev.target.value); } else if (ev.key === 'Escape') { runEditing = 0; runHtml = ''; renderRunBar(); } ev.stopPropagation(); });
+      bar.addEventListener('pointerdown', runDragStart);
+      bar.addEventListener('keydown', ev => {
+        if (ev.target.classList.contains('gc-r-grip') && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) { ev.preventDefault(); ev.stopPropagation(); return runNudge(ev.key === 'ArrowUp' ? -24 : 24); }
+        if (!ev.target.classList.contains('gc-r-in')) return; if (ev.key === 'Enter') { ev.preventDefault(); runNoteSave(runEditing, ev.target.value); } else if (ev.key === 'Escape') { runEditing = 0; runHtml = ''; renderRunBar(); } ev.stopPropagation(); });
       document.body.appendChild(bar); runHtml = '';
     }
     if (html === runHtml) return;
@@ -1143,7 +1148,51 @@
     bar.innerHTML = html; runHtml = html;
     const ni = bar.querySelector('.gc-r-in');
     if (ni) { ni.value = typed != null ? typed : info(cur).n; if (typing || typed == null) ni.focus(); }
-    document.body.style.paddingBottom = (bar.offsetHeight + 24) + 'px'; // the end of Torn's page can still be scrolled into view
+    placeRunBar(bar);
+  }
+  // Where the bar sits on this device (phone and computer apart): { e: 'b', px } = that far above the bottom of the screen, or
+  // { e: 't', px } = that far below the top (moved to the upper half: the list and the heads-up then open below it). Nothing
+  // saved = its usual place at the bottom. Moved by dragging ⠿ or the run name (or ⠿ and the up/down arrow keys).
+  const runPosKey = () => (window.innerWidth < 700 ? 'runpos_phone' : 'runpos');
+  let runDrag = null, runDragEnd = 0;
+  function placeRunBar(bar, pos) {
+    const p = pos !== undefined ? pos : runDrag && runDrag.pos ? runDrag.pos : sget(runPosKey(), null), card = bar.querySelector('.gc-r-card');
+    const h = window.innerHeight, ch = card ? card.offsetHeight : 80, ok = !!p && (p.e === 't' || p.e === 'b') && Number.isFinite(Number(p.px));
+    const px = ok ? Math.min(Math.max(4, h - ch - 4), Math.max(4, Number(p.px))) : 0, top = ok && p.e === 't';
+    bar.classList.toggle('gc-r-attop', top);
+    bar.style.top = top ? px + 'px' : '';
+    bar.style.bottom = ok && !top ? px + 'px' : '';
+    document.body.style.paddingBottom = top ? (bar.dataset.pb || '') : (bar.offsetHeight + (ok ? px : 8) + 16) + 'px'; // the end of Torn's page can still be scrolled into view
+  }
+  // The card's top edge -> where to keep it (dragged back down to the bottom: its usual place, null).
+  function runPosFor(top, ch) {
+    const h = window.innerHeight; top = Math.min(h - ch - 4, Math.max(4, top));
+    if (top + ch / 2 < h / 2) return { e: 't', px: Math.round(top) };
+    const px = Math.round(h - top - ch); return px <= 16 ? null : { e: 'b', px };
+  }
+  function runDragStart(ev) {
+    if (!ev.target.closest('.gc-r-grip, .gc-r-ttl') || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    const card = ev.currentTarget.querySelector('.gc-r-card'); if (!card) return;
+    runDrag = { id: ev.pointerId, sy: ev.clientY, top: card.getBoundingClientRect().top, ch: card.offsetHeight, moved: false, pos: undefined };
+  }
+  function runDragMove(ev) {
+    const d = runDrag; if (!d || ev.pointerId !== d.id) return;
+    const dy = ev.clientY - d.sy; if (!d.moved && Math.abs(dy) < 6) return;
+    d.moved = true; ev.preventDefault();
+    const bar = document.getElementById('gc-run'); if (!bar) return;
+    d.pos = runPosFor(d.top + dy, d.ch); bar.classList.add('gc-r-moving'); placeRunBar(bar, d.pos);
+  }
+  function runDragStop(ev) {
+    const d = runDrag; if (!d || ev.pointerId !== d.id) return;
+    runDrag = null;
+    const bar = document.getElementById('gc-run'); if (bar) bar.classList.remove('gc-r-moving');
+    if (!d.moved) return;
+    runDragEnd = Date.now(); sset(runPosKey(), d.pos || null);
+    if (bar) placeRunBar(bar);
+  }
+  function runNudge(dy) {
+    const bar = document.getElementById('gc-run'), card = bar && bar.querySelector('.gc-r-card'); if (!card) return;
+    sset(runPosKey(), runPosFor(card.getBoundingClientRect().top + dy, card.offsetHeight)); placeRunBar(bar);
   }
   function onRunBar(ev) {
     const b = ev.target.closest('[data-gcrun]'); if (!b) return;
@@ -1154,6 +1203,7 @@
     if (act === 'next') return runGo('next');
     if (act === 'skip') return runGo('skip');
     if (act === 'back') return runBack();
+    if (act === 'grip') { if (Date.now() - runDragEnd > 300) runMsg('Drag ⠿ or the run name up or down to move the bar. It stays there on this device; drag it back to the bottom for its usual place.'); return; }
     if (act === 'list') { runListOpen = !runListOpen; return renderRunBar(); }
     if (act === 'pin' && cur) return runPin(cur);
     if (act === 'note' && cur) { runEditing = cur; return renderRunBar(); }
@@ -1199,6 +1249,7 @@
     if (!runKeysOn) {
       runKeysOn = true; document.addEventListener('keydown', runKey); window.addEventListener('resize', () => { runHtml = ''; renderRunBar(); });
       document.addEventListener('visibilitychange', () => { if (!document.hidden) freshRun().then(renderRunBar); }); // back to this tab
+      window.addEventListener('pointermove', runDragMove, { passive: false }); window.addEventListener('pointerup', runDragStop); window.addEventListener('pointercancel', runDragStop);
     }
     const r = getRun(); if (!r) return;
     const id = runHere(), i = id ? r.ids.indexOf(id) : -1;
@@ -1218,6 +1269,12 @@
   #gc-run .gc-r-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
   #gc-run .gc-r-ttl{color:#9aa3b5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
   #gc-run .gc-r-ttl b{color:#d4af37}
+  #gc-run .gc-r-top .gc-r-ttl{flex:1 1 auto}
+  #gc-run .gc-r-grip{flex:none;border:0;background:none;color:#9aa3b5;font-size:17px;line-height:1;padding:6px 7px;margin:-6px -4px -6px -7px;cursor:grab;touch-action:none}
+  #gc-run .gc-r-ttl{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+  #gc-run.gc-r-attop{bottom:auto;flex-direction:column-reverse}
+  #gc-run.gc-r-moving .gc-r-card{outline:2px solid #d4af37}
+  #gc-run.gc-r-moving,#gc-run.gc-r-moving *{cursor:grabbing}
   #gc-run .gc-r-tools{display:flex;gap:6px;flex:none}
   #gc-run .gc-r-prog{height:3px;border-radius:2px;background:#26324f;overflow:hidden}
   #gc-run .gc-r-prog i{display:block;height:100%;background:#d4af37}

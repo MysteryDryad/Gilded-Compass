@@ -105,7 +105,7 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   itemIds)`). Picked items show as chips under the search box (always in view on phones) and in Filters. While typing, the
   list also matches sellers by the name of an item you bought from them. No Torn calls, no database. Not part of a bazaar
   run (there is none yet).
-- **▶ Bazaar runs (premium; userscript 0.5.18, closed-while-you-look skipping 0.5.19, the full bar from the agreed mockup 0.5.20; shipped 2026-12-08/09 for the owner to test on Torn, no server change)**: going
+- **▶ Bazaar runs (premium; userscript 0.5.18, closed-while-you-look skipping 0.5.19, the full bar from the agreed mockup 0.5.20, the bar can be moved 0.5.21; shipped 2026-12-08/09 for the owner to test on Torn, no server change)**: going
   through sellers one after another. Pushed on the owner's say-so ("I'll do all the testing") after the automated test below,
   before any try on the real Torn, so the first real runs are the real test.
   - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with "Run
@@ -124,6 +124,14 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
     ✕, a progress line; the seller (#rank, name, top item icons with counts, ● OPEN / CLOSED / PRIVATE / NO BAZAAR); 📌 Pin and
     ✎ Note (your note shown when there is one); ◀ (back), Skip and a big gold **Next bazaar ▶**. On a computer (≥700 px) all of
     it in one row, with a "← S →" hint: → = Next, ← = back, S = Skip (not while typing, not with Ctrl/⌘/Alt; `runKey`).
+    - **Moving the bar** (0.5.21; at the bottom it covered Torn's chat buttons on phones): drag ⠿ (start of the title line) or
+      the run name up or down (pointer events on the bar, moves on `window`, `touch-action:none` on both so the page doesn't
+      scroll; works with a finger and a mouse), or focus ⠿ and use ↑/↓ (24 px a press). Kept on this device per layout
+      (`runpos_phone` under 700 px wide, else `runpos`; this script's own storage, not shared): `{e: 'b', px}` = that far above
+      the bottom, or `{e: 't', px}` = below the top once its middle is in the upper half (`#gc-run.gc-r-attop`, column-reverse,
+      so ☰ List and the heads-up open below it). Dragged back within 16 px of the bottom = its usual place (`null`).
+      `placeRunBar` keeps it on screen and sets Torn's `body` bottom padding (bar height + gap) so the end of the page can
+      still be scrolled above it (none when it sits at the top). A tap on ⠿ explains how to move it.
     - **Arriving** at a bazaar of the run moves `pos` there and adds it to `trail`; it is **not** marked visited yet. **Next**
       (tap or →) marks it visited (`seen`), **Skip** marks it skipped (`skip`, not visited), then both go to the next open
       seller (`runGo`). **◀** goes to the previous seller in `trail` (`runBack`). **☰ List** shows every seller of the run (✓
@@ -157,8 +165,9 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
     in progress … n of N visited · Carry on ▸ / End run", sellers visited in the run count as visited (glow) on this device,
     and pins/notes made on the bar show on the cards.
   - Not done yet / ideas: runs aren't synced between devices; the "just opened" watch only runs while a Torn page with the
-    bar is on screen (no background checks, by design); the bar can't be moved.
-  - Tested locally (`runs.js`, 37 checks): the box (start, saved runs: save, start with own filters, keep, delete,
+    bar is on screen (no background checks, by design); the bar moves up and down only (it is nearly full width).
+  - Tested locally (`runs.js`, 43 checks; moving the bar with a real touch drag via CDP on a phone-size page, and ↑/↓ on a
+    computer): the box (start, saved runs: save, start with own filters, keep, delete,
     non-premium), the bar on a computer and a phone (every part above is on it), Next = one page load and marks visited,
     a seller that closes while you look is skipped, Skip, ◀, ☰ List and jumping from it, → key, 📌 Pin saved on the site, ✎
     Note shown on the bar and on the site's card, "just opened" offer and Go there next (a run made in the test with one
