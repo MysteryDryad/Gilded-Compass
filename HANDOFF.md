@@ -46,6 +46,12 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
 - **⭐ Premium (schema v15, userscript 0.5.17)**: 3 months of purchase history instead of 60 days, and **bazaar runs
   (userscript 0.5.18, see below; premium only, not free)**. Settings › Premium lists both and what stays free (the list,
   open/closed checks, filters, item search, pins and notes).
+  - **The owner always has premium** (since 2026-12-09): their `premium` row is kept at `until` = 4102444800 (1 Jan 2100,
+    `OWNER_UNTIL`) by `ownerForever`: at their sign-in, when their list loads (`/api/data`, if it is lower) and by the hourly
+    cron, and `signedIn` gives them `premiumUntil` = that too. So every query on the `premium` table treats them as premium. The
+    page gets `premium.forever` and shows "⭐ Premium · always", no premium notices, and "How players get it" instead of
+    "send a Xanax"; the dashboard shows their row as "Premium · always (site owner)" without +30 / More…, and leaves them out
+    of the Premium / paid counts. Taking it off by hand (database) is undone at the next of those.
   - **Free 2-week trial, once per Torn account**: everyone already on the site got it when v15 went live (migration 15, on top
     of any premium they had); everyone else gets it at their first sign-in (`login`). `premium.trial_at` = when; it is never
     given twice.

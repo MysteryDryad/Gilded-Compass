@@ -356,16 +356,18 @@
   const premOn = () => !!(PREMIUM && PREMIUM.until > premNow());
   const premTrial = () => premOn() && PREMIUM.trialEnds && PREMIUM.until <= PREMIUM.trialEnds + 60; // (only the free trial so far)
   const premLeft = () => Math.max(0, Math.ceil((PREMIUM.until - premNow()) / 86400));
+  const premForever = () => !!(PREMIUM && PREMIUM.forever && premOn()); // the site owner: premium for good
   const daysText = n => `${n} day${n === 1 ? '' : 's'}`;
   const ownerText = () => PREMIUM ? `<b>${esc(PREMIUM.ownerName || 'the site owner')}</b> [${Number(PREMIUM.ownerId) || ''}]` : 'the site owner';
   function premBadge() {
     if (!PREMIUM) return '';
+    if (premForever()) return '<span class="prembadge" title="Premium for good: you are the site owner">⭐ Premium · always</span>';
     return premOn() ? `<span class="prembadge" title="${premTrial() ? 'Free trial' : 'Premium'} until ${esc(new Date(PREMIUM.until * 1000).toLocaleDateString())}">⭐ ${premTrial() ? 'Trial' : 'Premium'} · ${daysText(premLeft())}</span>` : '';
   }
   function renderPremium() {
     const box = $('svPremium'); if (!box || !PREMIUM) return;
     const until = new Date(PREMIUM.until * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-    const status = premOn() ? `⭐ ${premTrial() ? 'Free trial' : 'Premium'} · ${daysText(premLeft())} left (until ${esc(until)})`
+    const status = premForever() ? '⭐ Premium · always on (you are the site owner)' : premOn() ? `⭐ ${premTrial() ? 'Free trial' : 'Premium'} · ${daysText(premLeft())} left (until ${esc(until)})`
       : PREMIUM.until ? `No premium (it ended ${esc(until)})` : 'No premium';
     box.innerHTML = `<h3>⭐ Premium</h3><p class="premst">${status}</p>
       <p><b>What you get with premium:</b></p>
@@ -374,11 +376,11 @@
         <li><b>Bazaar runs</b> (▶ Run, next to Check now): go through your sellers one after another. A bar on Torn takes you to the next open bazaar with one tap; run your whole list or just what your filters show, and save the runs you do often. Runs are premium only.</li>
       </ul>
       <p><b>Free for everyone:</b> your list of sellers, open/closed checks, filters, item search, pins and notes.</p>
-      <p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b> (Items › Xanax › Send, and type Gilded Compass in the message box). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn. <b>A Xanax without that message isn't counted.</b></p>
+      ${premForever() ? `<p><b>How players get it:</b> they send <b>1 Xanax</b> to you in Torn with the message <b>Gilded Compass</b>; each adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>. Your 🧭 userscript credits it the next time you are on Torn.</p>` : `<p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b> (Items › Xanax › Send, and type Gilded Compass in the message box). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn. <b>A Xanax without that message isn't counted.</b></p>`}
       ${!premOn() && PREMIUM.until ? `<p>Your older purchases are kept for 30 days after premium ends, in case you come back.</p>` : ''}`;
   }
   function premNotice() {
-    if (!PREMIUM || !ME) return '';
+    if (!PREMIUM || !ME || premForever()) return '';
     const left = PREMIUM.until - premNow();
     let key = '', text = '';
     if (premOn() && left > 3 * 86400 && premTrial()) { key = 'welcome:' + PREMIUM.trialEnds; text = `⭐ <b>Premium is on</b>, free for ${daysText(premLeft())}: your list now covers 3 months of purchases, and you can do bazaar runs (▶ Run). See ⚙ Settings › Premium.`; }
@@ -403,10 +405,10 @@
         <li>Tap a seller's name to go to their bazaar. Their card glows for a while, so you can see where you've been.</li>
         <li><b>📌 Pin</b> keeps a seller at the top for good, <b>✎</b> adds a private note, and the red <b>−</b> takes a seller off your list.</li>
         <li><b>⚙</b> Settings: your premium, removed sellers, how long the glow lasts, light or dark.</li></ul>`]];
-    if (PREMIUM) steps.push([premOn() ? (premTrial() ? `⭐ Premium is on, free for ${daysText(premLeft())}` : `⭐ You have premium: ${daysText(premLeft())} left`) : '⭐ Premium',
+    if (PREMIUM) steps.push([premForever() ? '⭐ You have premium, always (you are the site owner)' : premOn() ? (premTrial() ? `⭐ Premium is on, free for ${daysText(premLeft())}` : `⭐ You have premium: ${daysText(premLeft())} left`) : '⭐ Premium',
       `<ul><li><b>3 months of purchase history</b> instead of ${PREMIUM.freeDays || 60} days. Your 🧭 fills in the older purchases by itself.</li>
         <li><b>Bazaar runs</b> (<b>▶ Run</b>, next to Check now): go through your sellers one after another, with a bar on Torn that takes you to the next open bazaar in one tap. Runs are premium only.</li></ul>
-      <p>${premOn() && premTrial() ? 'To keep it when the trial ends' : 'To get it or add to it'}: in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b>. Each one adds ${daysText(PREMIUM.daysPerXanax || 14)}. Everything else stays free.</p>`]);
+      <p>${premForever() ? `Players get it by sending you <b>1 Xanax</b> in Torn with the message <b>Gilded Compass</b> (each adds ${daysText(PREMIUM.daysPerXanax || 14)}). Everything else stays free.` : `${premOn() && premTrial() ? 'To keep it when the trial ends' : 'To get it or add to it'}: in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b>. Each one adds ${daysText(PREMIUM.daysPerXanax || 14)}. Everything else stays free.`}</p>`]);
     return steps;
   }
   function renderTour(focus) {
@@ -1244,7 +1246,7 @@
   $('forgetBtn').addEventListener('click', async e => {
     const b = e.currentTarget;
     if (!b.classList.contains('armed')) {
-      b.classList.add('armed'); b.textContent = premOn() ? `Click again to delete all your data (your premium stays: ${daysText(premLeft())} left)` : 'Click again to delete all your data from this site';
+      b.classList.add('armed'); b.textContent = premForever() ? 'Click again to delete all your data (your premium stays: always on)' : premOn() ? `Click again to delete all your data (your premium stays: ${daysText(premLeft())} left)` : 'Click again to delete all your data from this site';
       forgetT = setTimeout(() => { b.classList.remove('armed'); b.textContent = 'Delete my data'; }, 5000);
       return;
     }

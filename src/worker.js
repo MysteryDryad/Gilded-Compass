@@ -216,6 +216,7 @@ function saveStatements(env, out, old, uid) {
 // No Torn calls: bazaar checks come from the players' userscripts. This only upgrades the database and drops old sign-ins.
 async function cron(env) {
   await migrate(env);
+  await ownerForever(env).run();
   await env.DB.prepare('DELETE FROM sessions WHERE created < ?1').bind(now() - SESSION_DAYS * 86400).run();
   await prune(env);
 }
@@ -258,7 +259,7 @@ async function signedIn(req, env) {
   const row = await env.DB.prepare(`SELECT s.uid, u.name, COALESCE(p.until, 0) AS pu FROM sessions s JOIN users u ON u.uid = s.uid
       LEFT JOIN premium p ON p.uid = s.uid WHERE s.hash = ?1 AND s.created > ?2`)
     .bind(await sha256hex(token), now() - SESSION_DAYS * 86400).first();
-  return row ? { uid: row.uid, name: row.name, premiumUntil: row.pu } : null;
+  return row ? { uid: row.uid, name: row.name, premiumUntil: row.uid === ownerUid(env) ? OWNER_UNTIL : row.pu } : null;
 }
 // The key is used for one call (who owns it?) and is never stored.
 async function login(req, env) {
@@ -278,7 +279,8 @@ async function login(req, env) {
     env.DB.prepare('INSERT INTO sessions (hash, uid, created) VALUES (?1, ?2, ?3)').bind(await sha256hex(token), uid, t),
     // the free trial, once per Torn account (on top of premium someone already paid for or was given)
     env.DB.prepare(`INSERT INTO premium (uid, until, trial_at, updated) VALUES (?1, ?2 + ?3, ?2, ?2)
-        ON CONFLICT(uid) DO UPDATE SET until = MAX(premium.until, ?2) + ?3, trial_at = ?2, updated = ?2 WHERE premium.trial_at = 0`).bind(uid, t, ps.trialDays * 86400)
+        ON CONFLICT(uid) DO UPDATE SET until = MAX(premium.until, ?2) + ?3, trial_at = ?2, updated = ?2 WHERE premium.trial_at = 0`).bind(uid, t, ps.trialDays * 86400),
+    ...(uid === ownerUid(env) ? [ownerForever(env)] : []) // (the owner: premium for good)
   ]);
   return json({ token, uid, name: p.name || null });
 }
@@ -305,9 +307,10 @@ async function getData(env, me, after) {
   let ps = {}; try { ps = JSON.parse(firstV(pset) || '{}'); } catch (e) { /* defaults */ }
   ps = Object.assign({}, PREMIUM_DEFAULTS, ps);
   const P = pr.results[0] || { until: 0, trial_at: 0 };
+  if (isOwner(env, me) && P.until < OWNER_UNTIL) { await ownerForever(env).run(); P.until = OWNER_UNTIL; } // the owner: always premium
   // your premium: until when, whether that is (still) only the free trial, and how to get more (send the owner a Xanax)
   const premium = { until: P.until, trialEnds: P.trial_at ? P.trial_at + ps.trialDays * 86400 : 0, daysPerXanax: ps.daysPerXanax,
-    days: PREMIUM_DAYS, freeDays: HISTORY_DAYS, ownerId: ownerUid(env), ownerName: firstV(own) || null };
+    days: PREMIUM_DAYS, freeDays: HISTORY_DAYS, ownerId: ownerUid(env), ownerName: firstV(own) || null, ...(isOwner(env, me) ? { forever: true } : {}) };
   const who = isOwner(env, me) ? Object.assign({}, me, { owner: true }) : me; // (only the site owner gets the owner dashboard button)
   const parts = b.results.map(r => inner(r.data)).filter(Boolean);
   const last = b.results.length ? b.results[b.results.length - 1].seq : after;
@@ -657,6 +660,12 @@ async function postKeepNames(req, env, me) {
 const OWNER_UID = 4500811;
 const ownerUid = env => Number(env && env.OWNER_UID) || OWNER_UID;
 const isOwner = (env, me) => !!me && Number(me.uid) === ownerUid(env);
+// The owner always has premium: their `premium` row is kept at 1 Jan 2100 (at sign-in, when their list loads, and by the hourly
+// housekeeping), so everything that asks the table (history kept, the 3 months read) treats them as premium. Taking it off
+// in the dashboard is undone at the next of those.
+const OWNER_UNTIL = 4102444800;
+const ownerForever = env => env.DB.prepare(`INSERT INTO premium (uid, until, updated) VALUES (?1, ?2, ?3)
+    ON CONFLICT(uid) DO UPDATE SET until = ?2, updated = ?3 WHERE premium.until < ?2`).bind(ownerUid(env), OWNER_UNTIL, now());
 const PREMIUM_DEFAULTS = { trialDays: 14, daysPerXanax: 14 }; // 1 Xanax = 2 weeks
 const XANAX = 206; // Torn's item id
 const PAY_MESSAGE = /gilded\s*compass/i; // a Xanax counts only when sent with this in its message
@@ -671,9 +680,9 @@ async function admin(req, env, url, p, m, me) {
   if (p === '/api/admin/overview' && m === 'GET') {
     const [u, b, s, days, prem] = await env.DB.batch([
       env.DB.prepare(`SELECT COUNT(*) AS players, COALESCE(SUM(created >= ?1), 0) AS new7, COALESCE(SUM(last_seen >= ?2), 0) AS today,
-          COALESCE(SUM(last_seen >= ?1), 0) AS week, (SELECT COUNT(*) FROM premium WHERE until > ?3) AS premium,
-          (SELECT COUNT(*) FROM premium pr WHERE pr.until > ?3 AND (pr.trial_at = 0 OR pr.until > pr.trial_at + ?4 OR EXISTS (SELECT 1 FROM payments pay WHERE pay.uid = pr.uid AND pay.status = 'credited'))) AS paid,
-          (SELECT COALESCE(SUM(qty), 0) FROM payments WHERE status = 'credited' AND t >= ?1) AS xanaxWeek FROM users`).bind(t - 7 * 86400, dayStart, t, (await premiumSettings(env)).trialDays * 86400 + 60),
+          COALESCE(SUM(last_seen >= ?1), 0) AS week, (SELECT COUNT(*) FROM premium WHERE until > ?3 AND uid != ?5) AS premium,
+          (SELECT COUNT(*) FROM premium pr WHERE pr.until > ?3 AND pr.uid != ?5 AND (pr.trial_at = 0 OR pr.until > pr.trial_at + ?4 OR EXISTS (SELECT 1 FROM payments pay WHERE pay.uid = pr.uid AND pay.status = 'credited'))) AS paid,
+          (SELECT COALESCE(SUM(qty), 0) FROM payments WHERE status = 'credited' AND t >= ?1) AS xanaxWeek FROM users`).bind(t - 7 * 86400, dayStart, t, (await premiumSettings(env)).trialDays * 86400 + 60, ownerUid(env)),
       env.DB.prepare('SELECT COUNT(*) AS bundles, COALESCE(SUM(n), 0) AS purchases, COALESCE(SUM(LENGTH(data)), 0) AS bytes FROM pbatches'),
       env.DB.prepare('SELECT COUNT(*) AS sellers, COALESCE(SUM(ck >= ?1), 0) AS checkedToday, COALESCE(SUM(has_bazaar = 1 AND missing = 0 AND is_open = 1), 0) AS open FROM status').bind(dayStart),
       env.DB.prepare("SELECT substr(m.k, 5) AS uid, m.v, u.name FROM meta m LEFT JOIN users u ON u.uid = CAST(substr(m.k, 5) AS INTEGER) WHERE m.k LIKE 'day:%'"),

@@ -136,7 +136,9 @@
     st.now = j.now; st.total = j.total; st.trialDays = j.trialDays || 14; st.rows = st.rows.concat(j.rows); st.offset = st.rows.length;
     renderPlayers();
   }
+  const FOREVER = 4102444800; // the site owner's premium (1 Jan 2100): always on, kept so by the site
   function premText(r) {
+    if (r.premium_until >= FOREVER) return '<span class="adm-prem on" title="The site owner always has premium">Premium · always (site owner)</span>';
     if (!(r.premium_until > st.now)) return '<span class="adm-prem">No premium</span>';
     const left = Math.ceil((r.premium_until - st.now) / 86400), trial = r.trial_at && r.premium_until <= r.trial_at + st.trialDays * 86400 + 60;
     return `<span class="adm-prem on" title="Until ${esc(dayText(r.premium_until))}">${trial ? 'Trial' : 'Premium'} · ${left} day${left === 1 ? '' : 's'} left</span>`
@@ -147,8 +149,8 @@
         <span class="p">${who(r.name, r.uid)}<br><span class="m">joined ${esc(dayText(r.created))} · seen ${esc(ago(r.last_seen, st.now))} · synced ${esc(ago(r.last_upload, st.now))}</span></span>
         <span class="m"><b>${fmt(r.purchases)}</b> purchases · <b>${fmt(r.sellers || 0)}</b> sellers</span>
         ${premText(r)}
-        <button class="adm-btn" data-act="add" data-days="30" type="button">+30 days</button>
-        <button class="adm-btn" data-act="edit" type="button">More…</button>
+        ${r.premium_until >= FOREVER ? '' : `<button class="adm-btn" data-act="add" data-days="30" type="button">+30 days</button>
+        <button class="adm-btn" data-act="edit" type="button">More…</button>`}
         ${r.premium_note ? `<span class="adm-note">Note: ${esc(r.premium_note)}</span>` : ''}
         ${st.editing === Number(r.uid) ? editor(r) : ''}
       </div>`).join('')
