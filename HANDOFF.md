@@ -105,39 +105,65 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   itemIds)`). Picked items show as chips under the search box (always in view on phones) and in Filters. While typing, the
   list also matches sellers by the name of an item you bought from them. No Torn calls, no database. Not part of a bazaar
   run (there is none yet).
-- **▶ Bazaar runs (premium, userscript 0.5.18, closed-while-you-look skipping 0.5.19; shipped 2026-12-08 for the owner to test on Torn, no server change)**: going
+- **▶ Bazaar runs (premium; userscript 0.5.18, closed-while-you-look skipping 0.5.19, the full bar from the agreed mockup 0.5.20; shipped 2026-12-08/09 for the owner to test on Torn, no server change)**: going
   through sellers one after another. Pushed on the owner's say-so ("I'll do all the testing") after the automated test below,
   before any try on the real Torn, so the first real runs are the real test.
   - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with "Run
     your list" (or "Run what's shown" plus "Run your whole list" while filters or a search are on), and saved runs. A run is
     the cards in the order listed (pinned first, then the sort), up to 300 (`RUN_MAX`). The start button is a plain link
     (target _blank) to the first seller known to be open (else the first not known to be closed); its click hands the run to
-    the userscript (`gc:runstart` with `data-gc-runstart`: ids, names, what the page knew `known: {id: [open, ms]}`, `until`
-    = premium end). Saved runs keep the filters (`{name, f: {chips, items, baz, visit, sort, q}}`, 12 at most) in this
+    the userscript (`gc:runstart` with `data-gc-runstart`: `title` ("Your whole list", or the first part of the filter text),
+    ids, names, what the page knew `known: {id: [open, ms]}`, `info: {id: {r: rank, t: [[icon, count, type]] (top 2 item
+    types), n: your note, p: pinned}}` for the bar, `watch` = up to 15 of your regulars not in the run, `until` = premium end). Saved runs keep the filters (`{name, f: {chips, items, baz, visit, sort, q}}`, 12 at most) in this
     device's localStorage (`gc_runs`), nothing on the server; starting one works out what those filters show at that moment
     (`listFor`, without changing the screen). Without premium the box only explains runs and links to Settings › Premium;
-    with an older userscript it asks to update. Premium is checked on the page only (runs need no server).
-  - **On Torn** (userscript, `runOnLoad`/`renderRunBar`/`runLookAhead`): the run is kept in the shared storage (`run`, in
-    `SHARED`, so PDA's pages and the site see it). A bar at the bottom left of every Torn page shows "🧭 n/N", a gold
-    **Next ▸ name** link and ✕ (tap twice to end). A bazaar page of a seller in the run marks it visited (`seen`) and moves
-    `pos` there. Next goes to the first seller after `pos` (going round to any skipped earlier) not visited in this run and
-    not known to be closed or gone: the bar's own check (`chk`: "open" believed for 1 minute, `RUN_OPEN_FOR`, the rest for 3),
-    or the page's "closed" of the last 10 minutes. While you look at a bazaar it checks the next sellers with your key, one
-    Torn call each (`tornOther`, the usual limiter), until one is open, at most 12 in a row (`RUN_LOOK`); open/closed answers
-    go to the site like other checks. A private bazaar (error 7) is a stop (only a visit can tell).
-    **Closed during the run = skipped**: every 30 s while the run is in use (a seller of it visited in the last 15 minutes, Torn
-    on screen) `runTick` looks again at the seller Next points to once its "open" is over a minute old; and tapping Next
-    (`runGo`) checks it once more first if that look is over 30 s old (`RUN_TAP_FRESH`), then goes to it, or, if it closed, to
-    the next open one found (waits at most 10 s for Torn, then goes with what is known). **One tap = one page load: only a tap
-    on Next navigates, never a timer.** A run ends after 12 hours unused (`RUN_IDLE`), when premium ends (`until`), or with ✕ / End run.
+    with a userscript older than 0.5.20 it asks to update. Premium is checked on the page only (runs need no server).
+  - **On Torn** (userscript, `runOnLoad`/`renderRunBar`/`runLookAhead`/`runWatch`/`runGo`): the run is kept in the shared
+    storage (`run`, `cleanRun` v2, in `SHARED`, so PDA's pages and the site see it). **The bar** (built from the mockup the
+    owner agreed, `runbar-mockup.png` in the chat): on phones a card at the bottom: "🧭 run name · n of N · minutes", ☰ List,
+    ✕, a progress line; the seller (#rank, name, top item icons with counts, ● OPEN / CLOSED / PRIVATE / NO BAZAAR); 📌 Pin and
+    ✎ Note (your note shown when there is one); ◀ (back), Skip and a big gold **Next bazaar ▶**. On a computer (≥700 px) all of
+    it in one row, with a "← S →" hint: → = Next, ← = back, S = Skip (not while typing, not with Ctrl/⌘/Alt; `runKey`).
+    - **Arriving** at a bazaar of the run moves `pos` there and adds it to `trail`; it is **not** marked visited yet. **Next**
+      (tap or →) marks it visited (`seen`), **Skip** marks it skipped (`skip`, not visited), then both go to the next open
+      seller (`runGo`). **◀** goes to the previous seller in `trail` (`runBack`). **☰ List** shows every seller of the run (✓
+      visited / skipped / open / closed / private / no bazaar, blank if not known; where you are) and each is a link: tap = their bazaar, and the run
+      carries on from there.
+    - Next goes to the first seller after `pos` (going round to any passed earlier) not visited or skipped in this run and
+      not known to be closed or gone: the bar's own check (`chk`: "open" believed for 1 minute, `RUN_OPEN_FOR`, the rest for
+      3), or the page's "closed" of the last 10 minutes. While you look at a bazaar it checks the next sellers with your key,
+      one Torn call each (`tornOther`, the usual limiter), until one is open, at most 12 in a row (`RUN_LOOK`); open/closed
+      answers go to the site like other checks. A private bazaar (error 7) is a stop (only a visit can tell).
+    - **Closed during the run = skipped**: every 30 s while the run is in use (a seller of it opened in the last 15 minutes,
+      Torn on screen) `runTick` looks again at the seller Next points to once its "open" is over a minute old; and tapping
+      Next checks it once more first if that look is over 30 s old (`RUN_TAP_FRESH`), then goes to it, or, if it closed, to
+      the next open one found (waits at most 10 s for Torn, then goes with what is known).
+    - **"X just opened"**: every 2 minutes (`RUN_WATCH_EVERY`), when Next already points to an open seller, `runWatch` looks at
+      up to 3 sellers of the run last seen closed, plus the `watch` regulars, the ones looked at longest ago (by the bar or the
+      page; each at most every 4 minutes, `RUN_WATCH_AGE`). The first one open is offered above the bar ("… just opened" /
+      "… is open" · **Go there next** / **Add to run** · ✕); nothing more is looked at until you answer, and each seller is
+      offered once per run (`offered`). Taking it puts them right after where you are, so Next goes there.
+    - **📌 Pin** saves on the site at once (`POST /api/keep` with your sign-in, like the page's pin). **✎ Note** opens a box on
+      the bar (Enter saves, Esc cancels); the text stays on this device, the site only learns that the seller has a note (as
+      with notes made on the page). Both are kept in the run (`info`, and `edits: {id: {at, n?, p?}}`), and the Gilded
+      Compass page applies `edits` when it next reads the run (`readRun`, once per edit: `ls` `runEd` = {run key, last at}),
+      so the card shows the pin and the note.
+    - In Torn PDA each page has its own copy of the shared storage: the bar reads the run again (`freshRun`) on each 30 s tick,
+      before Next/Skip, and when the tab comes back into view, so a second Torn tab doesn't undo the first one's progress.
+    - **One tap = one page load: only a tap (or key) navigates, never a timer.** A run ends after 12 hours unused
+      (`RUN_IDLE`), when premium ends (`until`), or with ✕ (tap twice: "End?") / End run.
   - **Back on the site**: `gc:runget` (on opening, when the tab comes back, when the box opens) asks the userscript how the
-    run stands (`data-gc-run`, answered with `gc:run`); ▶ Run shows "n/N", the box shows "Run in progress … Carry on ▸ /
-    End run", and sellers visited in the run count as visited (glow) on this device.
-  - Not done yet / ideas: the bar's place is fixed (bottom left; it may cover something of Torn's on some screens); no
-    "back" in the bar (the browser's back works); runs aren't synced between devices.
-  - Tested locally (`runs.js`, 26 checks): start, first stop, the bar's Next skips closed sellers with one check each,
-    Next = one page load, a seller that closes while you look is skipped when you tap Next, visited marks back on the site, End from the bar, saved runs (save, start, keep, delete),
-    non-premium box, nothing blocked by the CSP.
+    run stands (`data-gc-run`, answered with `gc:run`, now with `skipped` and `edits`); ▶ Run shows "n/N", the box shows "Run
+    in progress … n of N visited · Carry on ▸ / End run", sellers visited in the run count as visited (glow) on this device,
+    and pins/notes made on the bar show on the cards.
+  - Not done yet / ideas: runs aren't synced between devices; the "just opened" watch only runs while a Torn page with the
+    bar is on screen (no background checks, by design); the bar can't be moved.
+  - Tested locally (`runs.js`, 37 checks): the box (start, saved runs: save, start with own filters, keep, delete,
+    non-premium), the bar on a computer and a phone (every part above is on it), Next = one page load and marks visited,
+    a seller that closes while you look is skipped, Skip, ◀, ☰ List and jumping from it, → key, 📌 Pin saved on the site, ✎
+    Note shown on the bar and on the site's card, "just opened" offer and Go there next (a run made in the test with one
+    seller due a look), visited/pins/notes back on the site, ✕ twice ends it, nothing blocked by the CSP. Not tested on the
+    real Torn yet (the owner tests).
 - **Content-Security-Policy (on since 2026-12-08; report-only 2026-12-02 to 12-08, no reports in that time)**: `public/_headers`
   sends `Content-Security-Policy`:
   scripts only from this site (`'self'`, so no inline `<script>`, no `onclick=`, no `eval`), styles from this site, inline

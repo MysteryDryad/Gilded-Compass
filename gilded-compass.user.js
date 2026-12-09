@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.19
+// @version      0.5.20
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
 // @antifeature  payment Premium (3 months of history, and bazaar runs) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
@@ -28,10 +28,12 @@
  *   Everything else (how far back to look, debug sample, delete data) is under ⚙ on the Gilded Compass page.
  *   Drag it anywhere (phone and computer); where you leave it is remembered. It steps aside while a Torn pop-up (chat, menu) covers it.
  * - On the Gilded Compass page, "Check now" asks this script to read your log for new purchases first (no button there).
- * - Bazaar runs (premium): start one on the Gilded Compass page (▶ Run). On Torn a small bar then shows a Next ▸ link to the
- *   next seller in the run whose bazaar is open (one tap = one page load; it never moves by itself). While you look at a
- *   bazaar it checks the next few sellers with your key to find that open one, looks again about every minute, and once more
- *   when you tap Next if the last look is over 30 seconds old (a seller that closed is skipped). ✕ (tapped twice) ends it.
+ * - Bazaar runs (premium): start one on the Gilded Compass page (▶ Run). On Torn a bar then shows the run (name, "4 of 23",
+ *   time, progress), the seller (rank, name, item icons, open/closed), your note with quick 📌 Pin / ✎ Note, ◀ back, Skip and
+ *   Next bazaar ▶, and ☰ List to jump to anyone (keys on a computer: ← S →). Next goes to the next seller whose bazaar is open:
+ *   it checks the next few with your key while you look, again about every minute, and once more when you tap if that look
+ *   is over 30 seconds old. A closed seller that opens (or a regular of yours) is offered ("just opened"). Each tap or key is
+ *   one page load; it never moves by itself. ✕ (tapped twice) ends it.
  * - In the background (when you tap 🧭, and every 15 minutes while Torn is open) it reads YOUR new "Bazaar buy"
  *   log entries (bazaar purchases only) and sends them to the site, where only you can see them.
  * - It checks whether the bazaars of sellers you bought from are open (and their names), with YOUR key, only from your Gilded
@@ -58,7 +60,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.19'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.20'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -883,24 +885,42 @@
 
   /* ===================== UI: the 🧭 button and a one-time setup card ===================== */
   /* ===================== bazaar runs (premium) ===================== */
-  // The Gilded Compass page starts a run (its ▶ Run box): the sellers to go through, in order. On Torn a bar then shows where
-  // you are in the run and a Next ▸ link to the next seller whose bazaar is open. It is a plain link: one tap = one page load,
-  // and nothing ever moves by itself. While you look at a bazaar, the bar checks the next sellers with your key (one Torn call
-  // each, within the usual limits, at most 12 in a row) until it finds an open one; a seller the page saw closed in the last 10
-  // minutes is skipped without a call. Open/closed answers go to the site like any other check. The run is kept in this script's
+  // The Gilded Compass page starts a run (its ▶ Run box): the sellers to go through, in order, with what the page knows of each
+  // (rank on your list, top item types, your note, pinned). On Torn a bar then shows the run: its name, "4 of 23", how long
+  // you've been going and a progress line; the seller (rank, name, item icons, open/closed at the last check); your note with
+  // quick 📌 Pin / ✎ Note; and ◀ back, Skip and Next bazaar ▶. ☰ List shows the whole run to jump to anyone. On a computer it
+  // is one row, and the keys ← (back), S (skip) and → (next) work too.
+  // Next marks this seller visited and goes to the next one whose bazaar is open; Skip goes on without marking. Each tap (or key)
+  // is one page load, and nothing ever moves by itself. While you look at a bazaar, the bar checks the next sellers with your key
+  // (one Torn call each, within the usual limits, at most 12 in a row) until it finds an open one, looks again at that one about
+  // every minute, and once more when you tap Next if that look is over 30 seconds old. A seller the page saw closed in the last
+  // 10 minutes is skipped without a call. Every 2 minutes it also looks at up to 3 sellers that were closed (and your regulars
+  // that aren't in the run): one that opened is offered ("… just opened · Go there next" / "Add to run"), still for you to tap.
+  // Open/closed answers go to the site like any other check. A pin from the bar is saved on the site at once; a note stays on
+  // this device, and the Gilded Compass page takes it (and the pin) the next time it is open. The run is kept in this script's
   // shared storage (so Torn PDA's pages and the site page see it) and ends by itself after 12 hours unused, or when premium ends.
   const RUN_IDLE = 12 * 3600000, RUN_MAX = 300, RUN_LOOK = 12;
+  const RUN_OPEN_FOR = 60000, RUN_TAP_FRESH = 30000, RUN_WATCH_EVERY = 120000, RUN_WATCH_AGE = 240000;
   const runUrl = id => 'https://www.torn.com/bazaar.php?userId=' + id + '#/';
+  const cleanInfo = v => (v && typeof v === 'object' ? { r: Number(v.r) > 0 ? Math.floor(Number(v.r)) : 0, // what the page knows: rank,
+    t: Array.isArray(v.t) ? v.t.filter(x => Array.isArray(x)).slice(0, 2).map(x => [String(x[0] || '').slice(0, 8), Number(x[1]) || 0, String(x[2] || '').slice(0, 40)]) : [], // top item types [icon, how many, type]
+    n: typeof v.n === 'string' ? v.n.slice(0, 200) : '', p: v.p ? 1 : 0 } : null); // your note, pinned
   function cleanRun(r) {
     if (!r || typeof r !== 'object' || !Array.isArray(r.ids)) return null;
     const ids = [...new Set(r.ids.map(Number).filter(x => Number.isInteger(x) && x > 0))].slice(0, RUN_MAX);
     if (!ids.length) return null;
-    const obj = (o, f) => { const out = {}; if (o && typeof o === 'object') for (const id of ids) if (o[id] != null) { const v = f(o[id]); if (v != null) out[id] = v; } return out; };
-    return { v: 1, key: String(r.key || Date.now().toString(36)).slice(0, 40), title: String(r.title || 'Bazaar run').slice(0, 80), ids,
+    const watch = Array.isArray(r.watch) ? [...new Set(r.watch.map(Number).filter(x => Number.isInteger(x) && x > 0 && !ids.includes(x)))].slice(0, 20) : []; // regulars not in the run
+    const all = ids.concat(watch), when = v => (Number(v) > 0 ? Number(v) : null);
+    const obj = (o, f) => { const out = {}; if (o && typeof o === 'object') for (const id of all) if (o[id] != null) { const v = f(o[id]); if (v != null) out[id] = v; } return out; };
+    return { v: 2, key: String(r.key || Date.now().toString(36)).slice(0, 40), title: String(r.title || 'Bazaar run').slice(0, 80), ids, watch,
       names: obj(r.names, v => (typeof v === 'string' && v ? v.slice(0, 40) : null)),
+      info: obj(r.info, cleanInfo),
       known: obj(r.known, v => (Array.isArray(v) && Number(v[1]) > 0 ? [v[0] ? 1 : 0, Number(v[1])] : null)), // [open, when (ms)] as the page saw it
-      seen: obj(r.seen, v => (Number(v) > 0 ? Number(v) : null)), // visited during this run (ms)
+      seen: obj(r.seen, when), skip: obj(r.skip, when), // visited (Next) / skipped during this run (ms)
       chk: obj(r.chk, v => (Array.isArray(v) && [1, 0, -1, 2].includes(v[0]) ? [v[0], Number(v[1]) || 0] : null)), // the bar's checks: [1 open, 0 closed, -1 none, 2 private; when]
+      edits: obj(r.edits, v => (v && typeof v === 'object' && Number(v.at) > 0 ? Object.assign({ at: Number(v.at) }, 'n' in v ? { n: typeof v.n === 'string' ? v.n.slice(0, 200) : '' } : {}, 'p' in v ? { p: v.p ? 1 : 0 } : {}) : null)), // pins and notes changed on the bar, for the page
+      offered: obj(r.offered, when), offer: all.includes(Number(r.offer)) ? Number(r.offer) : 0, ofj: r.ofj ? 1 : 0, // the "just opened" offer
+      trail: Array.isArray(r.trail) ? r.trail.map(Number).filter(x => ids.includes(x)).slice(-RUN_MAX) : [], // where you went, in order (for ◀)
       pos: Math.max(-1, Math.min(ids.length - 1, Number.isInteger(r.pos) ? r.pos : -1)), // where you are (-1: not at any of them yet)
       at: Number(r.at) || Date.now(), last: Number(r.last) || Date.now(), until: Number(r.until) || 0 };
   }
@@ -912,6 +932,8 @@
     return r;
   }
   const putRun = r => sset('run', r);
+  // Changes the stored run, if it is still the same run (it may have ended or been replaced meanwhile). Returns it, or null.
+  function runSave(key, f) { const now = getRun(); if (!now || now.key !== key) return null; f(now); putRun(now); return now; }
   // In Torn PDA the shared copy may have changed on another page since this one loaded: read it again.
   async function freshRun() {
     const n = pda(); if (!n) return;
@@ -919,19 +941,25 @@
   }
   // What a seller is for the run: 'open', 'closed', 'gone' (no bazaar, no such player), 'private', or '' (not known lately).
   // "Open" is believed for a minute (bazaars close: the bar looks again), the rest for 3 minutes.
-  const RUN_OPEN_FOR = 60000, RUN_TAP_FRESH = 30000;
   function runState(r, id) {
     const c = r.chk[id], k = r.known[id], now = Date.now();
     if (c && now - c[1] < (c[0] === 1 ? RUN_OPEN_FOR : 3 * 60000)) return c[0] === 1 ? 'open' : c[0] === 0 ? 'closed' : c[0] === 2 ? 'private' : 'gone';
     if (k && !k[0] && now - k[1] < 10 * 60000) return 'closed'; // the page saw it closed in the last 10 minutes
     return '';
   }
-  // The next seller after position `from` that isn't visited in this run and isn't known to be closed (or gone). After the last
-  // one it goes round to any skipped earlier (the run may have started at the first seller known to be open).
+  // The last answer about a seller, however old (what the bar shows).
+  function runLastState(r, id) {
+    const c = r.chk[id], k = r.known[id];
+    if (c && (!k || c[1] >= k[1])) return c[0] === 1 ? 'open' : c[0] === 0 ? 'closed' : c[0] === 2 ? 'private' : 'gone';
+    return k ? (k[0] ? 'open' : 'closed') : '';
+  }
+  // The next seller after position `from`: not visited or skipped in this run, and not known to be closed (or gone). After the
+  // last one it goes round to any passed earlier (the run may have started at the first seller known to be open).
   function runNext(r, from) {
     const n = r.ids.length;
     for (let k = 1; k <= n; k++) {
-      const i = (from + k + n) % n, id = r.ids[i]; if (r.seen[id]) continue;
+      const i = (from + k + n) % n; if (i === from) continue;
+      const id = r.ids[i]; if (r.seen[id] || r.skip[id]) continue;
       const s = runState(r, id); if (s === 'closed' || s === 'gone') continue;
       return { i, id, state: s };
     }
@@ -943,8 +971,24 @@
     const id = Number(new URLSearchParams(location.search).get('userId'));
     return Number.isInteger(id) && id > 0 ? id : 0;
   }
-  // Checks the next sellers (in run order) until one is open: the Next link then goes there. (One at a time: a second ask waits
-  // for the one in progress.)
+  // One seller's bazaar with your key: { s: 1 open, 0 closed, -1 no bazaar / no such player, 2 private, nm }, or null when Torn
+  // is busy or the key can't. Open/closed answers and names are collected for the site.
+  async function runCheck(id, got, names) {
+    try {
+      const j = await tornOther(id, 'basic,bazaar', parseBazaar), b = parseBazaar(j), nm = parseName(j);
+      if (!b) return null;
+      if (b.has_bazaar) got.push([id, b.is_open, 1, 0]);
+      if (nm) names.push([id, nm, 0]);
+      return { s: !b.has_bazaar ? -1 : b.is_open ? 1 : 0, nm };
+    } catch (e) {
+      if (e.code === 6) return { s: -1 };
+      if (e.code === 7) return { s: 2 };
+      return null;
+    }
+  }
+  const runPost = (got, names) => { if ((got.length || names.length) && cfg.ready()) postChecks({ results: got, names, p: 2 }).catch(() => { /* fine */ }); };
+  // Checks the next sellers (in run order) until one is open: Next then goes there. (One at a time: a second ask waits for the
+  // one in progress.)
   let runLooking = false, runLookP = null;
   function runLookAhead() {
     if (!runLookP) runLookP = runLookOnce().finally(() => { runLookP = null; });
@@ -952,114 +996,272 @@
   }
   async function runLookOnce() {
     if (runLooking || !cfg.ready() || state.needsSetup) return;
-    runLooking = true; renderRunBar(true);
+    runLooking = true; renderRunBar();
     const got = [], names = [];
     try {
       for (let n = 0; n < RUN_LOOK; n++) {
         const r = getRun(); if (!r) break;
         const nx = runNext(r, r.pos);
         if (!nx || nx.state) break; // open (or private: only a visit can tell), or nobody left
-        let s;
-        try {
-          const j = await tornOther(nx.id, 'basic,bazaar', parseBazaar), b = parseBazaar(j), nm = parseName(j);
-          if (!b) break; // an answer this script can't read: the Next link goes there anyway
-          s = !b.has_bazaar ? -1 : b.is_open ? 1 : 0;
-          if (b.has_bazaar) got.push([nx.id, b.is_open, 1, 0]);
-          if (nm) { names.push([nx.id, nm, 0]); r.names[nx.id] = nm.slice(0, 40); }
-        } catch (e) {
-          if (e.code === 6) s = -1; else if (e.code === 7) s = 2;
-          else break; // Torn is busy or the key can't: the Next link goes to this one, unchecked
-        }
-        const now = getRun(); if (!now || now.key !== r.key) break; // the run ended or changed meanwhile
-        now.chk[nx.id] = [s, Date.now()]; if (r.names[nx.id]) now.names[nx.id] = r.names[nx.id];
-        putRun(now); renderRunBar(true);
+        const c = await runCheck(nx.id, got, names); if (!c) break; // Torn busy or the key can't: Next goes there unchecked
+        if (!runSave(r.key, x => { x.chk[nx.id] = [c.s, Date.now()]; if (c.nm) x.names[nx.id] = c.nm.slice(0, 40); })) break;
+        renderRunBar();
       }
     } catch (e) { /* the bar still works without */ }
     runLooking = false;
-    renderRunBar(true);
-    if ((got.length || names.length) && cfg.ready()) postChecks({ results: got, names, p: 2 }).catch(() => { /* fine */ });
+    renderRunBar();
+    runPost(got, names);
   }
-  let runSig = '', runArm = 0;
-  function renderRunBar(force) {
+  // Every 2 minutes while the run is in use: up to 3 sellers that were closed (or your regulars not in the run), the ones looked
+  // at longest ago, by the bar or the page (each at most every 4 minutes). One that is open now is offered; nothing more until
+  // you answer it.
+  let runWatchAt = 0;
+  async function runWatch() {
+    if (Date.now() - runWatchAt < RUN_WATCH_EVERY || runLooking || !cfg.ready() || state.needsSetup) return;
+    runWatchAt = Date.now();
+    const r = getRun(); if (!r || r.offer) return;
+    const t = Date.now(), at = id => Math.max((r.chk[id] || [0, 0])[1], (r.known[id] || [0, 0])[1]); // looked at last (by the bar or the page)
+    const cands = r.ids.filter(id => !r.seen[id] && !r.skip[id] && runLastState(r, id) === 'closed').concat(r.watch)
+      .filter(id => !r.offered[id] && t - at(id) > RUN_WATCH_AGE).sort((a, b) => at(a) - at(b)).slice(0, 3);
+    const got = [], names = [];
+    for (const id of cands) {
+      const was = runLastState(r, id);
+      const c = await runCheck(id, got, names); if (!c) break;
+      const now = runSave(r.key, x => {
+        x.chk[id] = [c.s, Date.now()]; if (c.nm) x.names[id] = c.nm.slice(0, 40);
+        if (c.s === 1 && !x.offer) { x.offer = id; x.ofj = was === 'closed' ? 1 : 0; x.offered[id] = Date.now(); }
+      });
+      if (!now || c.s === 1) break;
+    }
+    renderRunBar();
+    runPost(got, names);
+  }
+  // Next / Skip (tap or key): this seller is marked visited (Next) or skipped, then the tap goes to the next open seller. If the
+  // last look at that one is over 30 seconds old it is checked once more first; if it closed meanwhile, the next open one is
+  // looked for and the tap goes there instead (Torn slow: after 10 s it goes with what is known). One tap = one page load.
+  let runGoing = false;
+  async function runGo(mode) {
+    if (runGoing) return;
+    runGoing = true; renderRunBar();
+    try {
+      await freshRun();
+      let r = getRun(); if (!r) return;
+      const here = runHere();
+      if (here && r.ids.includes(here)) {
+        r = runSave(r.key, x => { if (mode === 'skip') { x.skip[here] = Date.now(); delete x.seen[here]; } else { x.seen[here] = Date.now(); delete x.skip[here]; } x.last = Date.now(); }) || r;
+      }
+      const nx = runNext(r, r.pos); if (!nx) return;
+      const c = r.chk[nx.id], age = c ? Date.now() - c[1] : Infinity;
+      if (!(c && (c[0] === 1 ? age < RUN_TAP_FRESH : age < 3 * 60000))) {
+        if (c) runSave(r.key, x => { delete x.chk[nx.id]; }); // look again
+        await Promise.race([runLookAhead(), sleep(10000)]);
+      }
+      r = getRun(); const go = r && runNext(r, r.pos);
+      if (go) { location.href = runUrl(go.id); return; }
+    } finally { runGoing = false; renderRunBar(); }
+  }
+  // ◀: back to the seller you were at before this one.
+  function runBack() {
+    const r = getRun(); if (!r) return;
+    const here = runHere(), t = r.trail.slice();
+    if (t.length && t[t.length - 1] === here) t.pop();
+    const prev = t[t.length - 1]; if (!prev) return;
+    runSave(r.key, x => { x.trail = t; });
+    location.href = runUrl(prev);
+  }
+  // 📌 / ✎ on the bar: a pin is saved on the site at once (with your sign-in); a note's text stays on this device (the site only
+  // learns that the seller has one) and the Gilded Compass page takes both the next time it is open.
+  async function keepOnSite(items) {
+    let r = await siteCall('POST', '/api/keep', { items }, await token());
+    if (r.status === 401) { sset('token', ''); r = await siteCall('POST', '/api/keep', { items }, await signIn()); }
+    if (r.status !== 200) throw new Error('the site answered HTTP ' + r.status);
+  }
+  let runMsgText = '', runMsgT = null;
+  function runMsg(t) { runMsgText = t; clearTimeout(runMsgT); runMsgT = setTimeout(() => { runMsgText = ''; renderRunBar(); }, 6000); renderRunBar(); }
+  const blankInfo = () => ({ r: 0, t: [], n: '', p: 0 });
+  async function runPin(id) {
+    const r = getRun(); if (!r) return;
+    const p = (r.info[id] || {}).p ? 0 : 1;
+    const set = v => runSave(r.key, x => { x.info[id] = Object.assign(blankInfo(), x.info[id], { p: v }); x.edits[id] = Object.assign({}, x.edits[id], { p: v, at: Date.now() }); });
+    set(p); renderRunBar();
+    try { await keepOnSite([[id, p, null]]); runMsg(p ? '📌 Pinned: always on your list, shown first' : 'Unpinned'); }
+    catch (e) { set(p ? 0 : 1); runMsg('Could not save the pin: ' + hideKey(e.message || e)); }
+  }
+  let runEditing = 0, runListOpen = false, runArm = 0;
+  function runNoteSave(id, text) {
+    const r = getRun(); runEditing = 0; if (!r) return;
+    const v = String(text || '').trim().slice(0, 200), had = !!(r.info[id] || {}).n;
+    runSave(r.key, x => { x.info[id] = Object.assign(blankInfo(), x.info[id], { n: v }); x.edits[id] = Object.assign({}, x.edits[id], { n: v, at: Date.now() }); });
+    renderRunBar();
+    if (had !== !!v) keepOnSite([[id, null, v ? 1 : 0]]).catch(e => runMsg('Saved here, but the site could not be told: ' + hideKey(e.message || e)));
+  }
+  const RUN_TIME = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
+  const RUN_ST = { open: ['open', 'OPEN'], closed: ['closed', 'CLOSED'], private: ['priv', 'PRIVATE'], gone: ['closed', 'NO BAZAAR'] };
+  let runHtml = '';
+  function renderRunBar() {
     if (onSitePage() || !document.body) return;
     const r = getRun();
     let bar = document.getElementById('gc-run');
-    if (!r) { if (bar) bar.remove(); runSig = ''; return; }
-    const nx = runNext(r, r.pos);
-    const sig = [r.key, r.pos, Object.keys(r.seen).length, Object.keys(r.chk).length, nx ? nx.id + nx.state : '-', runLooking, runArm > Date.now()].join('|');
-    if (bar && !force && sig === runSig) return;
-    runSig = sig;
+    if (!r) { if (bar) { document.body.style.paddingBottom = bar.dataset.pb || ''; bar.remove(); } runHtml = ''; return; }
+    const wide = window.innerWidth >= 700, n = r.ids.length;
+    const here = runHere(), cur = here && r.ids.includes(here) ? here : 0;
+    const nx = runNext(r, r.pos), subj = cur || (nx && nx.id) || 0;
+    const name = id => esc(r.names[id] || 'Player ' + id), info = id => r.info[id] || blankInfo();
+    const done = r.ids.filter(id => r.seen[id] || r.skip[id]).length, pct = Math.round(100 * done / n);
+    const st = subj ? RUN_ST[runLastState(r, subj)] : null;
+    const icons = id => info(id).t.map(([e, c, ty]) => `<span title="${esc(ty)}">${esc(e)} ${Number(c).toLocaleString('en-US')}</span>`).join(' ');
+    const who = subj ? `<span class="gc-r-who">${cur ? '' : '<span class="gc-r-up">Up next</span>'}${info(subj).r ? `<span class="gc-r-rank">#${info(subj).r}</span>` : ''}<span class="gc-r-nm">${name(subj)}</span><span class="gc-r-ic">${icons(subj)}</span>${st ? `<span class="gc-r-st gc-r-${st[0]}">● ${st[1]}</span>` : ''}</span>` : '';
+    const arm = runArm > Date.now();
+    const tools = `<button class="gc-r-sm" type="button" data-gcrun="list" aria-expanded="${runListOpen}">☰${wide ? '' : ' List'}</button><button class="gc-r-sm${arm ? ' gc-r-arm' : ''}" type="button" data-gcrun="end" title="End this run" aria-label="End this run">${arm ? 'End?' : '✕'}</button>`;
+    const title = `🧭 <b>${esc(r.title)}</b> · ${Math.max(0, r.pos + 1)} of ${n}${wide ? '' : ' · ' + RUN_TIME(Date.now() - r.at)}`;
+    let note = '';
+    if (cur && runEditing === cur) note = `<span class="gc-r-note"><input class="gc-r-in" maxlength="200" placeholder="e.g. restocks Sundays" aria-label="Your note on ${name(cur)}"><button class="gc-r-sm" type="button" data-gcrun="notesave">Save</button><button class="gc-r-sm" type="button" data-gcrun="notecancel">Cancel</button></span>`;
+    else if (cur) note = `<span class="gc-r-note">${info(cur).n ? `<span class="gc-r-nt" title="${esc(info(cur).n)}">✎ ${esc(info(cur).n)}</span>` : ''}<button class="gc-r-sm" type="button" data-gcrun="pin" aria-pressed="${!!info(cur).p}">${info(cur).p ? '📌 Pinned' : '📌 Pin'}</button><button class="gc-r-sm" type="button" data-gcrun="note">✎ Note</button></span>`;
+    const back = r.trail.filter(id => id !== here).length ? `<a class="gc-r-b gc-r-back" href="${runUrl(r.trail.filter(id => id !== here).pop())}" data-gcrun="back" title="Back to the seller before (←)" aria-label="Back">◀</a>` : '';
+    const skip = cur && nx ? `<button class="gc-r-b" type="button" data-gcrun="skip" title="Go on without marking this seller visited (S)">Skip</button>` : '';
+    const next = nx ? `<a class="gc-r-next" href="${runUrl(nx.id)}" data-gcrun="next" title="Next: ${name(nx.id)} (→)">${runGoing ? 'Checking…' : 'Next bazaar ▶'}</a>`
+      : `<a class="gc-r-next gc-r-done" href="${esc(siteUrl())}" target="_blank" rel="noopener">Run done ✓ my list</a>`;
+    const offer = r.offer ? `<div class="gc-r-offer"><span>${esc((info(r.offer).t[0] || ['🟢'])[0])} <b>${name(r.offer)}</b> ${r.ofj ? 'just opened' : 'is open'}</span><span><button class="gc-r-add" type="button" data-gcrun="add">${r.ids.includes(r.offer) ? 'Go there next' : 'Add to run'}</button><button class="gc-r-sm" type="button" data-gcrun="nooffer" aria-label="Not now">✕</button></span></div>` : '';
+    const list = runListOpen ? `<div class="gc-r-list" role="list">${r.ids.map((id, i) => {
+      const s = r.seen[id] ? '✓ visited' : r.skip[id] ? 'skipped' : ({ open: 'open', closed: 'closed', private: 'private', gone: 'no bazaar' })[runLastState(r, id)] || '';
+      return `<a class="gc-r-li${id === cur ? ' gc-r-cur' : ''}" role="listitem" href="${runUrl(id)}"><span class="gc-r-i">${i + 1}</span><b>${name(id)}</b><span class="gc-r-ic">${icons(id)}</span><i>${s}</i></a>`; }).join('')}</div>` : '';
+    const msg = runMsgText ? `<div class="gc-r-msg">${esc(runMsgText)}</div>` : '';
+    const prog = `<div class="gc-r-prog" title="${done} of ${n} done"><i style="width:${pct}%"></i></div>`;
+    const card = wide
+      ? `<div class="gc-r-card gc-r-wide"><span class="gc-r-ttl">${title}</span>${who}${note}<span class="gc-r-gap"></span>${back}${skip}${next}<span class="gc-r-keys" title="Keys: ← back, S skip, → next">← S →</span>${tools}${prog}</div>`
+      : `<div class="gc-r-card"><div class="gc-r-top"><span class="gc-r-ttl">${title}</span><span class="gc-r-tools">${tools}</span></div>${prog}${who}${note}<div class="gc-r-btns">${back}${skip}${next}</div></div>`;
+    const html = offer + list + msg + card;
     if (!bar) {
       bar = document.createElement('div'); bar.id = 'gc-run'; bar.setAttribute('role', 'navigation'); bar.setAttribute('aria-label', 'Gilded Compass bazaar run');
+      bar.dataset.pb = document.body.style.paddingBottom || '';
       bar.addEventListener('click', onRunBar);
-      document.body.appendChild(bar);
+      bar.addEventListener('keydown', ev => { if (!ev.target.classList.contains('gc-r-in')) return; if (ev.key === 'Enter') { ev.preventDefault(); runNoteSave(runEditing, ev.target.value); } else if (ev.key === 'Escape') { runEditing = 0; runHtml = ''; renderRunBar(); } ev.stopPropagation(); });
+      document.body.appendChild(bar); runHtml = '';
     }
-    const name = id => esc(r.names[id] || 'Player ' + id);
-    const left = r.ids.filter(id => !r.seen[id]).length;
-    const next = nx
-      ? `<a class="gc-r-next" href="${runUrl(nx.id)}" title="Go to ${name(nx.id)}'s bazaar">Next ▸ <span class="gc-r-nm">${name(nx.id)}</span>${nx.state === 'open' ? '<i class="gc-r-open">open</i>' : runLooking ? '<i>checking…</i>' : ''}</a>`
-      : `<a class="gc-r-next gc-r-done" href="${esc(siteUrl())}" target="_blank" rel="noopener">Run done ✓ <span class="gc-r-nm">my list</span></a>`;
-    bar.innerHTML = `<span class="gc-r-t" title="${esc(r.title)}: ${left} still to go">🧭 <b>${Math.max(0, r.pos + 1)}</b>/${r.ids.length}</span>${next}`
-      + `<button class="gc-r-x${runArm > Date.now() ? ' gc-r-arm' : ''}" type="button" data-gcrun="end" title="End this run" aria-label="End this run">${runArm > Date.now() ? 'End?' : '✕'}</button>`;
-  }
-  // Next ▸ tapped: if the seller it points to was last seen open more than 30 seconds ago, it is checked once more first; if it
-  // closed meanwhile, the next open one is looked for (as above) and that is where the tap goes. Still one tap = one page load.
-  let runGoing = false;
-  async function runGo(a) {
-    if (runGoing) return;
-    runGoing = true;
-    try {
-      let r = getRun(); if (!r) return;
-      const nx = runNext(r, r.pos); if (!nx) { renderRunBar(true); return; }
-      const c = r.chk[nx.id], age = c ? Date.now() - c[1] : Infinity;
-      if (!(c && (c[0] === 1 ? age < RUN_TAP_FRESH : age < 3 * 60000))) {
-        if (c) { delete r.chk[nx.id]; putRun(r); } // look again
-        const i = a.querySelector('i') || a.appendChild(document.createElement('i')); i.className = ''; i.textContent = 'checking…';
-        await Promise.race([runLookAhead(), sleep(10000)]); // (Torn slow: go with what is known after 10 s)
-      }
-      r = getRun(); const go = r && runNext(r, r.pos);
-      if (go) location.href = runUrl(go.id); else renderRunBar(true);
-    } finally { runGoing = false; }
-  }
-  // Every 30 s while a run is being used (a seller of it visited in the last 15 minutes) and Torn is on screen: the seller Next
-  // points to is checked again once "open" is over a minute old, so one that closed while you looked is skipped.
-  function runTick() {
-    if (document.hidden || runLooking || runGoing) return;
-    const r = getRun(); if (!r || Date.now() - r.last > 15 * 60000) return;
-    const nx = runNext(r, r.pos);
-    if (nx && !nx.state) runLookAhead(); else renderRunBar();
+    if (html === runHtml) return;
+    const inp = bar.querySelector('.gc-r-in'), typed = inp ? inp.value : null, typing = inp && document.activeElement === inp;
+    bar.innerHTML = html; runHtml = html;
+    const ni = bar.querySelector('.gc-r-in');
+    if (ni) { ni.value = typed != null ? typed : info(cur).n; if (typing || typed == null) ni.focus(); }
+    document.body.style.paddingBottom = (bar.offsetHeight + 24) + 'px'; // the end of Torn's page can still be scrolled into view
   }
   function onRunBar(ev) {
-    const nxt = ev.target.closest('a.gc-r-next');
-    if (nxt && !nxt.classList.contains('gc-r-done') && ev.button === 0 && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey) { ev.preventDefault(); runGo(nxt); return; }
     const b = ev.target.closest('[data-gcrun]'); if (!b) return;
+    const act = b.dataset.gcrun, r = getRun();
+    if ((act === 'next' || act === 'back') && (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey)) return; // (a new tab: as a link)
     ev.preventDefault();
-    if (runArm > Date.now()) { runArm = 0; sset('run', null); renderRunBar(true); return; }
-    runArm = Date.now() + 4000; renderRunBar(true); // a second tap ends it
-    setTimeout(() => renderRunBar(true), 4100);
+    const cur = runHere();
+    if (act === 'next') return runGo('next');
+    if (act === 'skip') return runGo('skip');
+    if (act === 'back') return runBack();
+    if (act === 'list') { runListOpen = !runListOpen; return renderRunBar(); }
+    if (act === 'pin' && cur) return runPin(cur);
+    if (act === 'note' && cur) { runEditing = cur; return renderRunBar(); }
+    if (act === 'notesave' && runEditing) { const i = document.querySelector('#gc-run .gc-r-in'); return runNoteSave(runEditing, i ? i.value : ''); }
+    if (act === 'notecancel') { runEditing = 0; return renderRunBar(); }
+    if (act === 'nooffer' && r) { runSave(r.key, x => { x.offer = 0; }); return renderRunBar(); }
+    if (act === 'add' && r && r.offer) { // the seller that opened goes next: after the one you are at
+      runSave(r.key, x => {
+        const id = x.offer, at = x.ids[x.pos]; x.offer = 0;
+        x.ids = x.ids.filter(i => i !== id); x.watch = x.watch.filter(i => i !== id); delete x.skip[id]; delete x.seen[id];
+        const p = at ? x.ids.indexOf(at) : -1; x.ids.splice(p + 1, 0, id); x.ids = x.ids.slice(0, RUN_MAX); x.pos = p;
+      });
+      return renderRunBar();
+    }
+    if (act === 'end') {
+      if (runArm > Date.now()) { runArm = 0; sset('run', null); return renderRunBar(); }
+      runArm = Date.now() + 4000; renderRunBar(); // a second tap ends it
+      setTimeout(renderRunBar, 4100);
+    }
   }
-  // On each Torn page load: a seller of the run whose bazaar this is counts as visited, and the run carries on from there.
+  // Keys on a computer: → next, ← back, S skip (not while typing, and not with Ctrl/⌘/Alt).
+  function runKey(ev) {
+    if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || !document.getElementById('gc-run')) return;
+    const t = ev.target; if (t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName || ''))) return;
+    const k = ev.key;
+    if (k !== 'ArrowRight' && k !== 'ArrowLeft' && k !== 's' && k !== 'S') return;
+    const r = getRun(); if (!r) return;
+    ev.preventDefault();
+    if (k === 'ArrowRight') runGo('next'); else if (k === 'ArrowLeft') runBack(); else if (runHere() && r.ids.includes(runHere())) runGo('skip');
+  }
+  // Every 30 s while the run is in use (a seller of it opened in the last 15 minutes) and Torn is on screen: the seller Next
+  // points to is looked at again once "open" is over a minute old, and the closed ones are watched (above).
+  async function runTick() {
+    if (document.hidden || runLooking || runGoing) return;
+    await freshRun(); // (Torn PDA: another tab may have moved the run on)
+    const r = getRun(); if (!r || Date.now() - r.last > 15 * 60000) { renderRunBar(); return; }
+    const nx = runNext(r, r.pos);
+    if (nx && !nx.state) runLookAhead(); else { renderRunBar(); runWatch(); }
+  }
+  // On each Torn page load: a seller of the run whose bazaar this is becomes where you are, and the run carries on from there.
+  let runKeysOn = false;
   function runOnLoad() {
+    if (!runKeysOn) {
+      runKeysOn = true; document.addEventListener('keydown', runKey); window.addEventListener('resize', () => { runHtml = ''; renderRunBar(); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) freshRun().then(renderRunBar); }); // back to this tab
+    }
     const r = getRun(); if (!r) return;
     const id = runHere(), i = id ? r.ids.indexOf(id) : -1;
-    if (i >= 0) { r.pos = i; r.seen[id] = Date.now(); r.last = Date.now(); putRun(r); }
-    renderRunBar(true);
+    if (i >= 0) runSave(r.key, x => { x.pos = i; x.last = Date.now(); if (x.trail[x.trail.length - 1] !== id) x.trail.push(id); x.trail = x.trail.slice(-RUN_MAX); if (x.offer === id) x.offer = 0; });
+    renderRunBar();
     runLookAhead();
   }
 
   const CSS = `
-  #gc-run{position:fixed;z-index:2147483644;left:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));max-width:calc(100vw - 16px);box-sizing:border-box;display:flex;align-items:center;gap:6px;padding:5px 6px 5px 10px;
-    background:#0b1020;color:#ece6d6;border:1px solid #8a7330;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.45);font:13px/1.2 system-ui,-apple-system,Segoe UI,Arial,sans-serif}
+  #gc-run{position:fixed;z-index:2147483644;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));margin:0 auto;max-width:520px;display:flex;flex-direction:column;gap:6px;
+    font:13px/1.3 system-ui,-apple-system,Segoe UI,Arial,sans-serif;color:#ece6d6;pointer-events:none}
+  #gc-run>*{pointer-events:auto}
   #gc-run *{box-sizing:border-box}
-  #gc-run .gc-r-t{white-space:nowrap;color:#9aa3b5}
-  #gc-run .gc-r-t b{color:#d4af37}
-  #gc-run .gc-r-next{display:flex;align-items:center;gap:5px;min-width:0;padding:7px 11px;border-radius:9px;background:#d4af37;color:#1a1405;font-weight:700;text-decoration:none;white-space:nowrap}
-  #gc-run .gc-r-nm{overflow:hidden;text-overflow:ellipsis;max-width:42vw}
-  #gc-run .gc-r-next i{font-style:normal;font-weight:600;font-size:11px;padding:1px 6px;border-radius:999px;background:rgba(26,20,5,.15)}
-  #gc-run .gc-r-next i.gc-r-open{background:#1f7a4a;color:#fff}
+  #gc-run button,#gc-run a{font:inherit;cursor:pointer;text-decoration:none}
+  #gc-run .gc-r-card,#gc-run .gc-r-offer,#gc-run .gc-r-list,#gc-run .gc-r-msg{background:#0b1020;border:1px solid #8a7330;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  #gc-run .gc-r-card{position:relative;padding:8px 10px 10px;display:flex;flex-direction:column;gap:7px}
+  #gc-run .gc-r-top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+  #gc-run .gc-r-ttl{color:#9aa3b5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  #gc-run .gc-r-ttl b{color:#d4af37}
+  #gc-run .gc-r-tools{display:flex;gap:6px;flex:none}
+  #gc-run .gc-r-prog{height:3px;border-radius:2px;background:#26324f;overflow:hidden}
+  #gc-run .gc-r-prog i{display:block;height:100%;background:#d4af37}
+  #gc-run .gc-r-who{display:flex;align-items:center;gap:7px;min-width:0;white-space:nowrap}
+  #gc-run .gc-r-up{color:#9aa3b5;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+  #gc-run .gc-r-rank{border:1px solid #d4af37;color:#d4af37;border-radius:999px;padding:0 7px;font-weight:700;font-size:12px}
+  #gc-run .gc-r-nm{font-weight:700;font-size:15px;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  #gc-run .gc-r-ic{font-weight:600;white-space:nowrap}
+  #gc-run .gc-r-st{margin-left:auto;font-weight:700;font-size:12px;letter-spacing:.03em;white-space:nowrap}
+  #gc-run .gc-r-open{color:#d4af37}
+  #gc-run .gc-r-closed{color:#9aa3b5}
+  #gc-run .gc-r-priv{color:#b39ddb}
+  #gc-run .gc-r-note{display:flex;align-items:center;gap:6px;min-width:0;color:#cfc6ad;font-size:12.5px}
+  #gc-run .gc-r-nt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+  #gc-run .gc-r-in{flex:1;min-width:0;padding:6px 9px;border-radius:8px;border:1px solid #26324f;background:#111a2e;color:#ece6d6;font:inherit}
+  #gc-run .gc-r-sm{border-radius:8px;border:1px solid #26324f;background:#111a2e;color:#ece6d6;padding:4px 9px;font-size:12.5px;white-space:nowrap}
+  #gc-run .gc-r-sm.gc-r-arm{border-color:#e0605a;color:#ff8a65}
+  #gc-run .gc-r-btns{display:flex;gap:8px}
+  #gc-run .gc-r-b{border-radius:10px;border:1px solid #26324f;background:#111a2e;color:#ece6d6;padding:11px 14px;font-weight:600;white-space:nowrap;display:flex;align-items:center}
+  #gc-run .gc-r-next{flex:1;display:flex;align-items:center;justify-content:center;border-radius:10px;background:#d4af37;color:#1a1405;font-weight:800;font-size:15px;padding:11px 14px;white-space:nowrap}
   #gc-run .gc-r-done{background:#111a2e;color:#d4af37;border:1px solid #8a7330}
-  #gc-run .gc-r-x{font:inherit;cursor:pointer;border-radius:9px;border:1px solid #26324f;background:#111a2e;color:#ece6d6;padding:6px 9px}
-  #gc-run .gc-r-x.gc-r-arm{border-color:#e0605a;color:#ff8a65}
+  #gc-run .gc-r-offer{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-color:#d4af37}
+  #gc-run .gc-r-offer span{display:flex;gap:6px;align-items:center;min-width:0}
+  #gc-run .gc-r-add{border-radius:8px;border:0;background:#d4af37;color:#1a1405;font-weight:700;padding:6px 10px;white-space:nowrap}
+  #gc-run .gc-r-list{max-height:45vh;overflow:auto;padding:4px}
+  #gc-run .gc-r-li{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;color:#ece6d6;white-space:nowrap}
+  #gc-run .gc-r-li:hover{background:#111a2e}
+  #gc-run .gc-r-li.gc-r-cur{background:#1a2440;outline:1px solid #8a7330}
+  #gc-run .gc-r-li b{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  #gc-run .gc-r-li i{margin-left:auto;font-style:normal;color:#9aa3b5;font-size:12px}
+  #gc-run .gc-r-i{color:#9aa3b5;width:24px;text-align:right;font-size:12px;flex:none}
+  #gc-run .gc-r-msg{padding:7px 10px}
+  #gc-run .gc-r-wide{flex-direction:row;align-items:center;gap:10px;padding:8px 10px 10px}
+  #gc-run .gc-r-wide .gc-r-prog{position:absolute;left:10px;right:10px;bottom:3px;height:2px}
+  #gc-run .gc-r-wide .gc-r-ttl{flex:none;max-width:240px}
+  #gc-run .gc-r-wide .gc-r-who{flex:0 1 auto}
+  #gc-run .gc-r-wide .gc-r-st{margin-left:4px}
+  #gc-run .gc-r-wide .gc-r-note{flex:0 1 auto}
+  #gc-run .gc-r-wide .gc-r-nt{max-width:180px}
+  #gc-run .gc-r-gap{flex:1}
+  #gc-run .gc-r-keys{color:#9aa3b5;font-size:11px;white-space:nowrap}
+  #gc-run .gc-r-wide .gc-r-next{flex:none;padding:9px 16px}
+  #gc-run .gc-r-wide .gc-r-b{padding:9px 12px}
+  @media (min-width:700px){#gc-run{max-width:1180px}}
   #gc-btn{position:absolute;z-index:2147483645;cursor:pointer;font:700 15px/1 Arial;padding:4px 7px;border-radius:8px;border:1px solid #8a7330;background:#111a2e;color:#d4af37;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
   #gc-btn.drag{cursor:grabbing;opacity:.85;box-shadow:0 0 0 3px rgba(212,175,55,.35)}
   #gc-btn.aside{visibility:hidden;pointer-events:none}
@@ -1358,11 +1560,11 @@
     document.addEventListener('gc:debug', () => { de.setAttribute('data-gc-debug', hideKey(JSON.stringify(debugSample()))); });
     document.addEventListener('gc:resetpos', () => { sset('btnpos', null); sset('btnpos_phone', null); de.setAttribute('data-gc-resetpos', String(Date.now())); });
     // bazaar runs (premium): the page starts and ends a run, and asks how far it got (to mark the sellers you visited)
-    const runInfo = r => (r ? { key: r.key, title: r.title, n: r.ids.length, pos: r.pos, seen: r.seen, at: r.at, last: r.last, next: (runNext(r, r.pos) || {}).id || 0 } : null);
+    const runInfo = r => (r ? { key: r.key, title: r.title, n: r.ids.length, pos: r.pos, seen: r.seen, skipped: Object.keys(r.skip).length, edits: r.edits, at: r.at, last: r.last, next: (runNext(r, r.pos) || {}).id || 0 } : null);
     const tellRun = () => { de.setAttribute('data-gc-run', JSON.stringify(runInfo(getRun()))); document.dispatchEvent(new Event('gc:run')); };
     document.addEventListener('gc:runstart', () => {
       let r = null;
-      try { const a = JSON.parse(de.getAttribute('data-gc-runstart') || 'null'); if (a && typeof a === 'object') r = cleanRun(Object.assign(a, { pos: -1, seen: {}, chk: {}, at: Date.now(), last: Date.now() })); } catch (e) { /* none */ }
+      try { const a = JSON.parse(de.getAttribute('data-gc-runstart') || 'null'); if (a && typeof a === 'object') r = cleanRun(Object.assign(a, { pos: -1, seen: {}, skip: {}, chk: {}, edits: {}, offered: {}, offer: 0, trail: [], at: Date.now(), last: Date.now() })); } catch (e) { /* none */ }
       if (r) sset('run', r);
       tellRun();
     });
@@ -1401,7 +1603,8 @@
         sendToSite, siteMe, signIn, token, debugSample, initSite, init, mount, attachPointer, placeBtn, stepAside, setBtn,
         checkBazaars, paced, nextToCheck, mySellers, postChecks, itemsIfDue, parseBazaar, parseName, recoverKey, recheckKey,
         checkKey, keyMissing, setMissing, missingText, showKeyErr, checkAll, runAll, recentChecks, takeLock, reportSynced,
-        cleanRun, getRun, runState, runNext, runHere, runLookAhead, renderRunBar, onRunBar, runOnLoad, freshRun, runGo, runTick } };
+        cleanRun, getRun, runState, runLastState, runNext, runHere, runLookAhead, runWatch, renderRunBar, onRunBar, runOnLoad, freshRun, runGo, runBack,
+        runPin, runNoteSave, runKey, runTick } };
   }
   if (typeof document !== 'undefined' && !globalThis.__GC_TEST) init();
 })();

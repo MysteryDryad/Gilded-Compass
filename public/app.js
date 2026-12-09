@@ -373,7 +373,7 @@
       <p><b>What you get with premium:</b></p>
       <ul class="premlist">
         <li><b>${PREMIUM.days ? Math.round(PREMIUM.days / 30) : 3} months of purchase history</b> instead of ${PREMIUM.freeDays || 60} days. Your 🧭 userscript fills in the older purchases on its next sync.</li>
-        <li><b>Bazaar runs</b> (▶ Run, next to Check now): go through your sellers one after another. A bar on Torn takes you to the next open bazaar with one tap; run your whole list or just what your filters show, and save the runs you do often. Runs are premium only.</li>
+        <li><b>Bazaar runs</b> (▶ Run, next to Check now): go through your sellers one after another. A bar on Torn takes you to the next open bazaar with one tap, skipping closed ones, with ◀ back, Skip, the whole run list, your notes and quick pin, and a heads-up when a seller opens; run your whole list or just what your filters show, and save the runs you do often. Runs are premium only.</li>
       </ul>
       <p><b>Free for everyone:</b> your list of sellers, open/closed checks, filters, item search, pins and notes.</p>
       ${premForever() ? `<p><b>How players get it:</b> they send <b>1 Xanax</b> to you in Torn with the message <b>Gilded Compass</b>; each adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>. Your 🧭 userscript credits it the next time you are on Torn.</p>` : `<p><b>To get it or add to it:</b> in Torn, send <b>1 Xanax</b> to ${ownerText()} with the message <b>Gilded Compass</b> (Items › Xanax › Send, and type Gilded Compass in the message box). Each one adds <b>${daysText(PREMIUM.daysPerXanax || 14)}</b>, on top of the time you have. It's added automatically the next time the site owner is on Torn. <b>A Xanax without that message isn't counted.</b></p>`}
@@ -442,13 +442,14 @@
   $('tourBtn').addEventListener('click', () => { $('backBtn').click(); openTour(); window.scrollTo(0, 0); });
 
   /* ---------- ▶ bazaar runs (premium) ---------- */
-  // Go through sellers one after another on Torn. The page hands the 🧭 userscript (0.5.18+) the sellers, in the order they are
-  // listed (up to 300), and opens the first one known to be open; on Torn the userscript's bar has a Next ▸ link to the next open
-  // one (one tap = one page load). Sellers visited in a run count as visited here too. Saved runs keep the filters (item types,
-  // items, open/closed, visited, sort, search), on this device; starting one runs what those filters show at that moment.
+  // Go through sellers one after another on Torn. The page hands the 🧭 userscript (0.5.20+) the sellers, in the order they are
+  // listed (up to 300), and opens the first one known to be open; on Torn the userscript's bar has Next bazaar ▶ (to the next
+  // open one; one tap = one page load), Skip, ◀, ☰ List, 📌 Pin and ✎ Note. Sellers visited in a run count as visited here too.
+  // Saved runs keep the filters (item types, items, open/closed, visited, sort, search), on this device; starting one runs what
+  // those filters show at that moment.
   let RUN = null, runOpen = false; // the run in progress, as the userscript tells it: { key, title, n, pos, seen, next }
   const RUN_MAX = 300;
-  const usRuns = () => verAtLeast(usVersion(), '0.5.18');
+  const usRuns = () => verAtLeast(usVersion(), '0.5.20');
   let savedRuns = (() => { const a = ls.get('runs', []); return Array.isArray(a) ? a.filter(x => x && typeof x.name === 'string' && x.f && typeof x.f === 'object').slice(0, 12) : []; })();
   const curFilters = () => ({ chips: [...st.chips], items: [...st.items], baz: st.baz, visit: st.visit, sort: st.sort, q: st.q.trim() });
   const SORT_LABEL = { rank: 'most bought from', i: 'most items', s: 'most spent', open: 'open first', visit: 'recently visited', name: 'name A–Z' };
@@ -468,16 +469,25 @@
   }
   // A run of these cards: the sellers in order, what this page knows of them, and where to start (the first one known to be
   // open; else the first not known to be closed).
+  // For the bar on Torn, each seller comes with its rank on your list, top item types (icon, how many), your note and pin; and
+  // your regulars that aren't in the run come along too (the bar offers one that opens during the run).
   function runPlan(rows, title) {
-    const ids = rows.map(x => x.s.id).slice(0, RUN_MAX), known = {}, names = {};
-    for (const id of ids) {
+    rows = rows.slice(0, RUN_MAX);
+    const ids = rows.map(x => x.s.id), inRun = new Set(ids), known = {}, names = {}, info = {};
+    const byId = new Map(listFor({}).map(x => [x.s.id, x]));
+    const watch = regulars().map(s => s.id).filter(id => !inRun.has(id)).slice(0, 15);
+    const about = (id, x) => ({ r: x && x.v[0] ? x.rank : 0, t: x ? topTypes(x.s, 2).map(([t, c]) => [icon(t), c[1], t]) : [], n: notes[id] || '', p: pinned(id) ? 1 : 0 });
+    rows.forEach(x => { info[x.s.id] = about(x.s.id, x); });
+    watch.forEach(id => { info[id] = about(id, byId.get(id)); });
+    for (const id of ids.concat(watch)) {
       const b = baz(id), l = latest(id), nm = nameOf(id);
       if (l && (b === 'open' || b === 'closed')) known[id] = [b === 'open' ? 1 : 0, Math.round(l.at)];
       if (nm) names[id] = nm;
     }
     const first = ids.find(id => baz(id) === 'open') || ids.find(id => baz(id) !== 'closed') || 0;
-    return { title, ids, known, names, first, open: ids.filter(id => baz(id) === 'open').length };
+    return { title, ids, watch, known, names, info, first, open: ids.filter(id => baz(id) === 'open').length };
   }
+  const runTitle = f => { const t = filterText(f).split(' · ')[0]; return t.charAt(0).toUpperCase() + t.slice(1); }; // e.g. "Plushie + open", "Your whole list"
   function readRun() {
     let r = null; try { r = JSON.parse(usAttr('data-gc-run') || 'null'); } catch (e) { /* none */ }
     RUN = r && typeof r === 'object' && Number(r.n) > 0 ? r : null;
@@ -488,6 +498,21 @@
         if (id > 0 && at > (visits[id] || 0) && at <= Date.now() + 60000) { visits[id] = at; changed = true; }
       }
       if (changed) { ls.set('visits', visits); if (st.sort === 'visit') renderSoon(); else refreshGlow(); }
+    }
+    // pins and notes changed on the bar on Torn (each once): the note text is kept here, the pin is already on the site
+    if (RUN && RUN.edits && typeof RUN.edits === 'object') {
+      const done = ls.get('runEd', {}), from = done && done.key === RUN.key ? Number(done.at) || 0 : 0;
+      let upto = from, changed = false;
+      for (const [k, e] of Object.entries(RUN.edits)) {
+        const id = Number(k); if (!(id > 0) || !e || !(Number(e.at) > from)) continue;
+        upto = Math.max(upto, Number(e.at));
+        const kp = Object.assign({ pin: 0, note: 0, hide: 0 }, KEEPS.get(id));
+        if (typeof e.n === 'string') { if (e.n.trim()) notes[id] = e.n.trim().slice(0, 200); else delete notes[id]; kp.note = notes[id] ? 1 : 0; changed = true; }
+        if (e.p === 0 || e.p === 1) { kp.pin = e.p; changed = true; }
+        KEEPS.set(id, kp);
+      }
+      if (upto > from) ls.set('runEd', { key: RUN.key, at: upto });
+      if (changed) { ls.set('notes', notes); renderSoon(); }
     }
     renderRunBtn(); if (runOpen) renderRun();
   }
@@ -514,16 +539,16 @@
       return;
     }
     if (!usRuns()) {
-      box.innerHTML = head + `<p>Runs need the <b>🧭 userscript 0.5.18</b> or newer${hasUserscript() ? ` (this device has ${esc(usVersion())})` : ''}. Greasy Fork updates it by itself, usually within a day, or update it now:</p>
+      box.innerHTML = head + `<p>Runs need the <b>🧭 userscript 0.5.20</b> or newer${hasUserscript() ? ` (this device has ${esc(usVersion())})` : ''}. Greasy Fork updates it by itself, usually within a day, or update it now:</p>
         <p><a class="btn small gold" href="${GF}" target="_blank" rel="noopener noreferrer">Update the userscript</a></p>`;
       return;
     }
-    const shown = runPlan(list, filterText(curFilters())), all = runPlan(listFor({}), 'your whole list');
+    const shown = runPlan(list, runTitle(curFilters())), all = runPlan(listFor({}), 'Your whole list');
     const startBtn = (kind, p, label, gold) => p.ids.length
       ? `<a class="btn${gold ? ' gold' : ''}" data-run="${kind}" href="${p.first ? bazaar(p.first) : '#'}" target="_blank" rel="noopener noreferrer">▶ ${label} · ${fmt(p.ids.length)} seller${p.ids.length === 1 ? '' : 's'}${p.open ? ` (${fmt(p.open)} open)` : ''}</a>` : '';
     const going = RUN ? `<div class="rb-now"><span>Run in progress: <b>${esc(RUN.title || 'bazaar run')}</b> · ${fmt(Object.keys(RUN.seen || {}).length)} of ${fmt(RUN.n)} visited</span>
         <span>${RUN.next ? `<a class="btn small gold" data-rungo href="${bazaar(RUN.next)}" target="_blank" rel="noopener noreferrer">Carry on ▸</a> ` : ''}<button class="btn small" type="button" data-runend>End run</button></span></div>` : '';
-    box.innerHTML = head + going + `<p class="rb-how">Opens the first open bazaar on Torn. Then tap <b>Next ▸</b> on the bar at the bottom of Torn after each one: it skips sellers that are closed (it checks the next ones with your key while you look). The order is the order of your list. ${list.length > RUN_MAX || all.ids.length > RUN_MAX ? `A run takes the first ${RUN_MAX}.` : ''}</p>
+    box.innerHTML = head + going + `<p class="rb-how">Opens the first open bazaar on Torn. On the bar at the bottom of Torn, <b>Next bazaar ▶</b> marks that seller visited and goes to the next open one (it checks them with your key while you look, so closed ones are skipped), <b>Skip</b> goes on without marking, <b>◀</b> goes back and <b>☰ List</b> shows the whole run. You can pin a seller or write a note from the bar, and it tells you when a closed seller (or one of your regulars) opens. The order is the order of your list. ${list.length > RUN_MAX || all.ids.length > RUN_MAX ? `A run takes the first ${RUN_MAX}.` : ''}</p>
       <div class="rb-go">${startBtn('shown', shown, filtering() || st.q.trim() || st.baz !== 'any' || st.visit !== 'any' ? 'Run what\'s shown' : 'Run your list', shown, true)}${filtering() || st.q.trim() || st.baz !== 'any' || st.visit !== 'any' ? startBtn('all', all, 'Run your whole list', all, false) : ''}</div>
       ${!shown.ids.length ? '<p class="rb-msg">Nothing is shown with these filters, so there is nothing to run.</p>' : ''}
       <p class="rb-msg" id="runMsg" role="status"></p>
@@ -551,11 +576,11 @@
     // the run is worked out again now (the list may have changed since the box was drawn), and the link goes to its first stop
     const kind = a.dataset.run, sv = kind.startsWith('saved:') ? savedRuns[Number(kind.slice(6))] : null;
     if (!premOn() || !usRuns() || (kind.startsWith('saved:') && !sv)) { e.preventDefault(); return; }
-    const p = kind === 'all' ? runPlan(listFor({}), 'your whole list') : sv ? runPlan(listFor(sv.f), sv.name) : runPlan(list, filterText(curFilters()));
+    const p = kind === 'all' ? runPlan(listFor({}), 'Your whole list') : sv ? runPlan(listFor(sv.f), sv.name) : runPlan(list, runTitle(curFilters()));
     if (!p.first) { e.preventDefault(); msg(p.ids.length ? 'All of these sellers were closed at the last check. Press Check now for a fresh look.' : 'Nothing to run: no sellers match these filters.'); return; }
     a.href = bazaar(p.first);
     const de = document.documentElement;
-    de.setAttribute('data-gc-runstart', JSON.stringify({ key: Date.now().toString(36), title: p.title, ids: p.ids, known: p.known, names: p.names, until: PREMIUM.until }));
+    de.setAttribute('data-gc-runstart', JSON.stringify({ key: Date.now().toString(36), title: p.title, ids: p.ids, watch: p.watch, known: p.known, names: p.names, info: p.info, until: PREMIUM.until }));
     document.dispatchEvent(new Event('gc:runstart')); // the userscript keeps it (and answers with gc:run)
     visits[p.first] = Date.now(); ls.set('visits', visits); refreshGlow();
   });
