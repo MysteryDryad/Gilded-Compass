@@ -108,8 +108,14 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
 - **▶ Bazaar runs (premium; userscript 0.5.18, closed-while-you-look skipping 0.5.19, the full bar from the agreed mockup 0.5.20, the bar can be moved 0.5.21; shipped 2026-12-08/09 for the owner to test on Torn, no server change)**: going
   through sellers one after another. Pushed on the owner's say-so ("I'll do all the testing") after the automated test below,
   before any try on the real Torn, so the first real runs are the real test.
-  - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with "Run
-    your list" (or "Run what's shown" plus "Run your whole list" while filters or a search are on), and saved runs. A run is
+  - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with **▶
+    Start run** (gold), or while filters or a search are on **▶ Start run with your filters** (gold) and **▶ Run your whole
+    list instead** (plain). Under each, one line says what it runs: the filters in words (or "No filters, everyone on your
+    list"), the order, how many sellers ("the first 300 of 353 sellers (a run holds 300)" when over `RUN_MAX`), and how many
+    were open at the last check; with "not visited" on and more than 300, that starting again after the run takes the rest
+    (visited sellers drop out). (Reworded 2026-12-10: "Run what's shown · 300 sellers" next to "Run your whole list · 300
+    sellers", both gold, read as the same thing to the owner.) The how-to (the bar's buttons, drag ⠿) comes after, and
+    saved runs ("Save these filters"). A run is
     the cards in the order listed (pinned first, then the sort), up to 300 (`RUN_MAX`). The start button is a plain link
     (target _blank) to the first seller known to be open (else the first not known to be closed); its click hands the run to
     the userscript (`gc:runstart` with `data-gc-runstart`: `title` ("Your whole list", or the first part of the filter text),

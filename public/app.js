@@ -543,18 +543,28 @@
         <p><a class="btn small gold" href="${GF}" target="_blank" rel="noopener noreferrer">Update the userscript</a></p>`;
       return;
     }
-    const shown = runPlan(list, runTitle(curFilters())), all = runPlan(listFor({}), 'Your whole list');
-    const startBtn = (kind, p, label, gold) => p.ids.length
-      ? `<a class="btn${gold ? ' gold' : ''}" data-run="${kind}" href="${p.first ? bazaar(p.first) : '#'}" target="_blank" rel="noopener noreferrer">▶ ${label} · ${fmt(p.ids.length)} seller${p.ids.length === 1 ? '' : 's'}${p.open ? ` (${fmt(p.open)} open)` : ''}</a>` : '';
+    // Each way to run says what it runs: with your filters (what the list shows now) or your whole list (no filters), how many
+    // sellers that is (a run holds RUN_MAX: then "the first 300 of 353"), and how many were open at the last check.
+    const filtered = filtering() || !!st.q.trim() || st.baz !== 'any' || st.visit !== 'any';
+    const allRows = listFor({}), shown = runPlan(list, runTitle(curFilters())), all = runPlan(allRows, 'Your whole list');
+    const size = (p, total) => (total > p.ids.length ? `the first ${fmt(p.ids.length)} of ${fmt(total)} sellers (a run holds ${fmt(RUN_MAX)})` : `${fmt(p.ids.length)} seller${p.ids.length === 1 ? '' : 's'}`);
+    const opens = p => (p.open === p.ids.length ? (p.ids.length === 1 ? 'open' : 'all open') : `${fmt(p.open)} of them open`) + ' at the last check' + (p.open < p.ids.length ? ' (closed ones are checked and skipped)' : '');
+    const option = (kind, p, total, label, what, gold, more) => (p.ids.length ? `<div class="rb-opt"><a class="btn${gold ? ' gold' : ''}" data-run="${kind}" href="${p.first ? bazaar(p.first) : '#'}" target="_blank" rel="noopener noreferrer">▶ ${label}</a>
+        <p class="rb-f">${what}: ${size(p, total)}, ${opens(p)}.${more || ''}</p></div>` : '');
+    const [fWhat, fSort] = filterText(curFilters()).split(' · ');
+    const rest = st.visit === 'no' && list.length > shown.ids.length ? ` Sellers you visit drop out of “not visited”, so starting again after this run takes the other ${fmt(list.length - shown.ids.length)}.` : '';
     const going = RUN ? `<div class="rb-now"><span>Run in progress: <b>${esc(RUN.title || 'bazaar run')}</b> · ${fmt(Object.keys(RUN.seen || {}).length)} of ${fmt(RUN.n)} visited</span>
         <span>${RUN.next ? `<a class="btn small gold" data-rungo href="${bazaar(RUN.next)}" target="_blank" rel="noopener noreferrer">Carry on ▸</a> ` : ''}<button class="btn small" type="button" data-runend>End run</button></span></div>` : '';
-    box.innerHTML = head + going + `<p class="rb-how">Opens the first open bazaar on Torn. On the bar at the bottom of Torn, <b>Next bazaar ▶</b> marks that seller visited and goes to the next open one (it checks them with your key while you look, so closed ones are skipped), <b>Skip</b> goes on without marking, <b>◀</b> goes back and <b>☰ List</b> shows the whole run. You can pin a seller or write a note from the bar, and it tells you when a closed seller (or one of your regulars) opens. If the bar covers something on Torn, drag <b>⠿</b> to move it. The order is the order of your list. ${list.length > RUN_MAX || all.ids.length > RUN_MAX ? `A run takes the first ${RUN_MAX}.` : ''}</p>
-      <div class="rb-go">${startBtn('shown', shown, filtering() || st.q.trim() || st.baz !== 'any' || st.visit !== 'any' ? 'Run what\'s shown' : 'Run your list', shown, true)}${filtering() || st.q.trim() || st.baz !== 'any' || st.visit !== 'any' ? startBtn('all', all, 'Run your whole list', all, false) : ''}</div>
+    box.innerHTML = head + going + `<div class="rb-go">${filtered
+      ? option('shown', shown, list.length, 'Start run with your filters', `<b>${esc(fWhat)}</b> (order: ${esc(fSort)})`, true, rest)
+        + option('all', all, allRows.length, 'Run your whole list instead', `No filters, everyone on your list (order: ${SORT_LABEL.rank})`, false)
+      : option('shown', shown, list.length, 'Start run', `Your whole list (order: ${esc(fSort)})`, true)}</div>
+      <p class="rb-how"><b>On Torn</b>, a bar at the bottom takes you through the run, in this order. <b>Next bazaar ▶</b> marks the seller visited and goes to the next open one, <b>Skip</b> goes on without marking, <b>◀</b> goes back and <b>☰ List</b> shows the whole run. You can pin or note a seller from the bar, and it tells you when a closed seller (or one of your regulars) opens. Drag <b>⠿</b> to move the bar.</p>
       ${!shown.ids.length ? '<p class="rb-msg">Nothing is shown with these filters, so there is nothing to run.</p>' : ''}
       <p class="rb-msg" id="runMsg" role="status"></p>
-      <div class="rb-sec"><b>Saved runs</b> <span>(kept on this device)</span></div>
+      <div class="rb-sec"><b>Saved runs</b> <span>(your filters, kept on this device)</span></div>
       ${savedRuns.length ? `<div class="rb-saved">${savedRuns.map((r, i) => `<div class="rb-row"><a class="btn small" data-run="saved:${i}" href="#" target="_blank" rel="noopener noreferrer">▶ ${esc(r.name)}</a><span class="rb-f">${esc(filterText(r.f))}</span><button class="linkbtn" type="button" data-rundel="${i}" aria-label="Delete the saved run ${esc(r.name)}">Delete</button></div>`).join('')}</div>` : '<p class="rb-f">None yet. Pick filters (an item type, Open…), then save them here as a run you can start again in one tap.</p>'}
-      <div class="rb-save"><input id="runName" maxlength="40" placeholder="Name, e.g. Plushie run" aria-label="Name for this run"><button class="btn small" type="button" data-runsave${savedRuns.length >= 12 ? ' disabled title="12 saved runs at most: delete one first"' : ''}>Save what's shown</button></div>`;
+      <div class="rb-save"><input id="runName" maxlength="40" placeholder="Name, e.g. Plushie run" aria-label="Name for this run"><button class="btn small" type="button" data-runsave${savedRuns.length >= 12 ? ' disabled title="12 saved runs at most: delete one first"' : ''}>Save these filters</button></div>`;
   }
   function openRun(on) { runOpen = on; renderRun(); renderRunBtn(); if (on) document.dispatchEvent(new Event('gc:runget')); }
   $('runBtn').addEventListener('click', () => openRun(!runOpen));
