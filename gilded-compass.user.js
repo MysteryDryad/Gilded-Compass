@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gilded Compass
 // @namespace    gilded-compass
-// @version      0.5.21
+// @version      0.5.22
 // @description  Ranks the Torn bazaar sellers you buy from and shows whose bazaar is open. Reads your bazaar purchases and checks those sellers' bazaars with your own key, and sends the results to the Gilded Compass site (only you see your purchases). Read-only, never acts in the game.
 // @author       MysteryDryad
 // @antifeature  payment Premium (3 months of history, and bazaar runs) after a free 2-week trial: a Xanax sent to the site owner in Torn with the message "Gilded Compass"
@@ -60,7 +60,7 @@
   const NS = 'gc_';
   const PDA_KEY = '###PDA-APIKEY###';
   const IN_PDA = PDA_KEY[0] !== '#';
-  const VERSION = '0.5.21'; // keep equal to @version above (test.js checks this)
+  const VERSION = '0.5.22'; // keep equal to @version above (test.js checks this)
   const hasGM = typeof GM_getValue === 'function' && typeof GM_setValue === 'function';
   const PAUSE = 400;                // ms between log pages (the Torn limiter below keeps the overall pace)
   const AUTO_EVERY = 15 * 60000;    // background sync interval while Torn is open
@@ -69,7 +69,7 @@
 
   // Torn PDA keeps each website's storage apart, but its PDA_storage is shared by every page this script runs on
   // (as in Arbitrage). The few things the Gilded Compass page also needs are kept there too.
-  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock', 'payfrom', 'run'];
+  const SHARED = ['apikey', 'token', 'me', 'sync', 'btnpos', 'btnpos_phone', 'ckpos', 'ckat', 'itemsat', 'keychk', 'lock', 'payfrom', 'run', 'runpos', 'runpos_phone'];
   const pda = () => (typeof PDA_storage !== 'undefined' && PDA_storage && typeof PDA_storage.get === 'function' ? PDA_storage : null);
   const cache = {};
   async function loadShared() {
@@ -1144,6 +1144,7 @@
       document.body.appendChild(bar); runHtml = '';
     }
     if (html === runHtml) return;
+    if (runDragging(bar)) { runRedraw = true; return; } // not while it is dragged: redrawn when let go (a redraw under the finger loses the drag on iPhones)
     const inp = bar.querySelector('.gc-r-in'), typed = inp ? inp.value : null, typing = inp && document.activeElement === inp;
     bar.innerHTML = html; runHtml = html;
     const ni = bar.querySelector('.gc-r-in');
@@ -1152,16 +1153,30 @@
   }
   // Where the bar sits on this device (phone and computer apart): { e: 'b', px } = that far above the bottom of the screen, or
   // { e: 't', px } = that far below the top (moved to the upper half: the list and the heads-up then open below it). Nothing
-  // saved = its usual place at the bottom. Moved by dragging ⠿ or the run name (or ⠿ and the up/down arrow keys).
+  // saved = its usual place at the bottom. Moved by dragging ⠿ or the run name (or ⠿ and the up/down arrow keys). Kept in the
+  // shared storage like the 🧭 button's place, and on the bar itself (data-pos), so a redraw never puts it back.
   const runPosKey = () => (window.innerWidth < 700 ? 'runpos_phone' : 'runpos');
-  let runDrag = null, runDragEnd = 0;
+  let runDrag = null, runDragEnd = 0, runRedraw = false;
+  function runPosNow(bar) {
+    if (bar.dataset.posKey !== runPosKey()) { bar.dataset.posKey = runPosKey(); bar.dataset.pos = JSON.stringify(sget(runPosKey(), null) || null); }
+    try { return JSON.parse(bar.dataset.pos || 'null'); } catch (e) { return null; }
+  }
+  function setRunPos(bar, pos) { bar.dataset.posKey = runPosKey(); bar.dataset.pos = JSON.stringify(pos || null); sset(runPosKey(), pos || null); }
+  // Being dragged right now (data-drag = when it last moved; a drag that went quiet for 3 s counts as over, so the bar can never
+  // stay frozen).
+  function runDragging(bar) {
+    const t = Number(bar.dataset.drag || 0); if (!t) return false;
+    if (Date.now() - t < 3000) return true;
+    delete bar.dataset.drag; bar.classList.remove('gc-r-moving'); runDrag = null; return false;
+  }
   function placeRunBar(bar, pos) {
-    const p = pos !== undefined ? pos : runDrag && runDrag.pos ? runDrag.pos : sget(runPosKey(), null), card = bar.querySelector('.gc-r-card');
+    const p = pos !== undefined ? pos : runPosNow(bar), card = bar.querySelector('.gc-r-card');
     const h = window.innerHeight, ch = card ? card.offsetHeight : 80, ok = !!p && (p.e === 't' || p.e === 'b') && Number.isFinite(Number(p.px));
     const px = ok ? Math.min(Math.max(4, h - ch - 4), Math.max(4, Number(p.px))) : 0, top = ok && p.e === 't';
     bar.classList.toggle('gc-r-attop', top);
     bar.style.top = top ? px + 'px' : '';
     bar.style.bottom = ok && !top ? px + 'px' : '';
+    if (bar.dataset.drag) return; // (the page isn't changed under the finger; done when let go)
     document.body.style.paddingBottom = top ? (bar.dataset.pb || '') : (bar.offsetHeight + (ok ? px : 8) + 16) + 'px'; // the end of Torn's page can still be scrolled into view
   }
   // The card's top edge -> where to keep it (dragged back down to the bottom: its usual place, null).
@@ -1171,28 +1186,41 @@
     const px = Math.round(h - top - ch); return px <= 16 ? null : { e: 'b', px };
   }
   function runDragStart(ev) {
-    if (!ev.target.closest('.gc-r-grip, .gc-r-ttl') || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
-    const card = ev.currentTarget.querySelector('.gc-r-card'); if (!card) return;
-    runDrag = { id: ev.pointerId, sy: ev.clientY, top: card.getBoundingClientRect().top, ch: card.offsetHeight, moved: false, pos: undefined };
+    const hd = ev.target.closest('.gc-r-grip, .gc-r-ttl');
+    if (!hd || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+    const bar = ev.currentTarget, card = bar.querySelector('.gc-r-card'); if (!card) return;
+    runDrag = { id: ev.pointerId, sy: ev.clientY, top: card.getBoundingClientRect().top, ch: card.offsetHeight, moved: false, pos: undefined, saved: 0 };
+    bar.dataset.drag = String(Date.now());
+    try { hd.setPointerCapture(ev.pointerId); } catch (e) { /* fine: the moves still come to the page */ }
   }
   function runDragMove(ev) {
     const d = runDrag; if (!d || ev.pointerId !== d.id) return;
+    const bar = document.getElementById('gc-run'); if (!bar) return;
+    bar.dataset.drag = String(Date.now());
     const dy = ev.clientY - d.sy; if (!d.moved && Math.abs(dy) < 6) return;
     d.moved = true; ev.preventDefault();
-    const bar = document.getElementById('gc-run'); if (!bar) return;
     d.pos = runPosFor(d.top + dy, d.ch); bar.classList.add('gc-r-moving'); placeRunBar(bar, d.pos);
+    // kept while it moves (and just after it stops), so if the end of the drag is missed it still stays where it was put
+    if (Date.now() - d.saved > 250) { d.saved = Date.now(); setRunPos(bar, d.pos); }
+    clearTimeout(d.tm); d.tm = setTimeout(() => { if (runDrag === d) setRunPos(bar, d.pos); }, 300);
   }
   function runDragStop(ev) {
     const d = runDrag; if (!d || ev.pointerId !== d.id) return;
-    runDrag = null;
-    const bar = document.getElementById('gc-run'); if (bar) bar.classList.remove('gc-r-moving');
-    if (!d.moved) return;
-    runDragEnd = Date.now(); sset(runPosKey(), d.pos || null);
-    if (bar) placeRunBar(bar);
+    runDrag = null; clearTimeout(d.tm);
+    const bar = document.getElementById('gc-run'); if (!bar) return;
+    delete bar.dataset.drag; bar.classList.remove('gc-r-moving');
+    if (d.moved) { runDragEnd = Date.now(); setRunPos(bar, d.pos); }
+    if (runRedraw) { runRedraw = false; runHtml = ''; renderRunBar(); } else placeRunBar(bar);
   }
   function runNudge(dy) {
     const bar = document.getElementById('gc-run'), card = bar && bar.querySelector('.gc-r-card'); if (!card) return;
-    sset(runPosKey(), runPosFor(card.getBoundingClientRect().top + dy, card.offsetHeight)); placeRunBar(bar);
+    setRunPos(bar, runPosFor(card.getBoundingClientRect().top + dy, card.offsetHeight)); placeRunBar(bar);
+  }
+  // The screen changed size (on phones also when the browser's toolbar shows or hides): redrawn only if the layout changes
+  // (phone / computer); otherwise the bar is just kept on screen.
+  function runResize() {
+    const bar = document.getElementById('gc-run'); if (!bar || runDragging(bar)) return;
+    if ((window.innerWidth >= 700) !== !!bar.querySelector('.gc-r-wide')) { runHtml = ''; renderRunBar(); } else placeRunBar(bar);
   }
   function onRunBar(ev) {
     const b = ev.target.closest('[data-gcrun]'); if (!b) return;
@@ -1247,9 +1275,10 @@
   let runKeysOn = false;
   function runOnLoad() {
     if (!runKeysOn) {
-      runKeysOn = true; document.addEventListener('keydown', runKey); window.addEventListener('resize', () => { runHtml = ''; renderRunBar(); });
+      runKeysOn = true; document.addEventListener('keydown', runKey); window.addEventListener('resize', runResize);
       document.addEventListener('visibilitychange', () => { if (!document.hidden) freshRun().then(renderRunBar); }); // back to this tab
       window.addEventListener('pointermove', runDragMove, { passive: false }); window.addEventListener('pointerup', runDragStop); window.addEventListener('pointercancel', runDragStop);
+      document.addEventListener('lostpointercapture', runDragStop, true); // (the drag ends even if the finger's lift is missed)
     }
     const r = getRun(); if (!r) return;
     const id = runHere(), i = id ? r.ids.indexOf(id) : -1;

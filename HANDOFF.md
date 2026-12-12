@@ -105,7 +105,7 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
   itemIds)`). Picked items show as chips under the search box (always in view on phones) and in Filters. While typing, the
   list also matches sellers by the name of an item you bought from them. No Torn calls, no database. Not part of a bazaar
   run (there is none yet).
-- **▶ Bazaar runs (premium; userscript 0.5.18, closed-while-you-look skipping 0.5.19, the full bar from the agreed mockup 0.5.20, the bar can be moved 0.5.21; shipped 2026-12-08/09 for the owner to test on Torn, no server change)**: going
+- **▶ Bazaar runs (premium; userscript 0.5.18, closed-while-you-look skipping 0.5.19, the full bar from the agreed mockup 0.5.20, the bar can be moved 0.5.21, the move sticks on iPhones 0.5.22; shipped 2026-12-08/09 for the owner to test on Torn, no server change)**: going
   through sellers one after another. Pushed on the owner's say-so ("I'll do all the testing") after the automated test below,
   before any try on the real Torn, so the first real runs are the real test.
   - **On the site** (`app.js`, ▶ Run next to Check now; on phones just ▶ so the search box keeps its room): a box with **▶
@@ -131,13 +131,25 @@ Tests: `node test.js` (no installs). All work and pushes go to `main`.
     ✎ Note (your note shown when there is one); ◀ (back), Skip and a big gold **Next bazaar ▶**. On a computer (≥700 px) all of
     it in one row, with a "← S →" hint: → = Next, ← = back, S = Skip (not while typing, not with Ctrl/⌘/Alt; `runKey`).
     - **Moving the bar** (0.5.21; at the bottom it covered Torn's chat buttons on phones): drag ⠿ (start of the title line) or
-      the run name up or down (pointer events on the bar, moves on `window`, `touch-action:none` on both so the page doesn't
-      scroll; works with a finger and a mouse), or focus ⠿ and use ↑/↓ (24 px a press). Kept on this device per layout
-      (`runpos_phone` under 700 px wide, else `runpos`; this script's own storage, not shared): `{e: 'b', px}` = that far above
-      the bottom, or `{e: 't', px}` = below the top once its middle is in the upper half (`#gc-run.gc-r-attop`, column-reverse,
-      so ☰ List and the heads-up open below it). Dragged back within 16 px of the bottom = its usual place (`null`).
-      `placeRunBar` keeps it on screen and sets Torn's `body` bottom padding (bar height + gap) so the end of the page can
-      still be scrolled above it (none when it sits at the top). A tap on ⠿ explains how to move it.
+      the run name up or down (pointer events, the pointer captured by what was grabbed, moves on `window`, `touch-action:none`
+      on both so the page doesn't scroll; finger or mouse), or focus ⠿ and use ↑/↓ (24 px a press). Kept on this device per
+      layout (`runpos_phone` under 700 px wide, else `runpos`), in the shared storage like the 🧭 button's place (`SHARED`;
+      Torn PDA keeps that reliably), and on the bar itself (`data-pos`, read by every redraw, so a redraw never puts it back,
+      even with two copies of the script on a page): `{e: 'b', px}` = that far above the bottom, or `{e: 't', px}` = below the
+      top once its middle is in the upper half (`#gc-run.gc-r-attop`, column-reverse, so ☰ List and the heads-up open below
+      it). Dragged back within 16 px of the bottom = its usual place (`null`). `placeRunBar` keeps it on screen and sets
+      Torn's `body` bottom padding (bar height + gap) so the end of the page can still be scrolled above it (none at the top).
+      A tap on ⠿ explains how to move it.
+      **0.5.22 fix ("it goes back to where it was", players on phones):** the bar redraws itself (every 3 s from `mount`, on
+      every `resize`, which on phones fires when the browser's toolbar shows or hides, on ticks); a redraw mid-drag replaced
+      the grabbed element, and on iPhones (WebKit) the rest of the touch then goes to the removed element: the drag stops
+      following and the lift (`pointerup`) is never seen, and the place was only saved on the lift. Now: no redraw while
+      dragging (`data-drag` = last move; deferred to the drop via `runRedraw`; a drag quiet for 3 s counts as over so the bar
+      can't stay frozen), no body-padding change mid-drag, `resize` redraws only when the layout changes (`runResize`), the
+      place is saved while it moves (every 250 ms and 300 ms after the last move) and on `pointerup` / `pointercancel` /
+      `lostpointercapture`. Tested in Chromium with real touch input (`drag.js` in the session scratchpad, 30 checks: redraw
+      mid-drag, lift never seen, two copies of the script, Torn PDA storage and plain storage, next bazaar keeps it); the old
+      0.5.21 fails the redraw and lost-lift checks. Not tested on a real iPhone (no WebKit here).
     - **Arriving** at a bazaar of the run moves `pos` there and adds it to `trail`; it is **not** marked visited yet. **Next**
       (tap or →) marks it visited (`seen`), **Skip** marks it skipped (`skip`, not visited), then both go to the next open
       seller (`runGo`). **◀** goes to the previous seller in `trail` (`runBack`). **☰ List** shows every seller of the run (✓
